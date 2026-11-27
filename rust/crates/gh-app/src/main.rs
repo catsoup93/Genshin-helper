@@ -10,6 +10,7 @@ pub mod log_buffer;
 pub mod minimap_recorder;
 pub mod mmap_guide;
 pub mod mmap_view;
+pub mod platform;
 pub mod state;
 pub mod tracking_loop;
 pub mod updater;
@@ -33,7 +34,6 @@ use gh_core::i18n::{get_language, set_language, t};
 use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::nav_controller::NavigationController;
 use gh_core::paths::{AppPaths, RuntimeMode};
-use gh_core::platform::{CaptureBackend, HotkeyBackend, WindowQuery};
 use gh_core::traits::{ConflictAdvisor, DiagnosticService, OcrProvider, ServerCallbacks};
 use gh_core::{APP_VERSION, CoreResult, DEFAULT_SYNC_HOST};
 use gh_cv::global_relocator::TeyvatGlobalRelocator;
@@ -54,8 +54,6 @@ use gh_net::lan_companion::{LanCompanionConfig, LanCompanionServer};
 use gh_net::pin_guide::{HoYoLABLabelCatalog, LabelCatalogConfig, PinGuideFetcher, PinIconCache};
 use gh_net::sync_server::{HOTKEY_ACTIONS, SyncServer, SyncServerConfig};
 use gh_win32::audio::AudioFeedback;
-use gh_win32::capture::{DIB_POOL_SLOTS, ScreenCapturer, WindowFinder};
-use gh_win32::hotkey::UnifiedHotkeyManager;
 use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
 use gh_win32::locale::Win32LocaleProvider;
 use gh_win32::runtime::SingleInstanceMutex;
@@ -242,8 +240,8 @@ async fn main() {
         }
     }
 
-    let capturer: Arc<dyn CaptureBackend> = Arc::new(ScreenCapturer::new(DIB_POOL_SLOTS));
-    let window_query: Arc<dyn WindowQuery> = Arc::new(WindowFinder);
+    let capturer = crate::platform::capture_backend();
+    let window_query = crate::platform::window_query_backend();
     let ocr: Option<Arc<dyn OcrProvider>> = WindowsOcrService::try_new()
         .ok()
         .map(|s| Arc::new(s) as Arc<dyn OcrProvider>);
@@ -341,11 +339,11 @@ async fn main() {
         ..Default::default()
     });
 
-    // Create NavMiniHud and UnifiedHotkeyManager before wrapping in AppState
+    // Create NavMiniHud and the hotkey backend before wrapping in AppState
     let state_slot: Arc<Mutex<Option<Arc<AppState>>>> = Arc::new(Mutex::new(None));
 
     let state_slot_suppress = Arc::clone(&state_slot);
-    let hotkey_mgr: Arc<dyn HotkeyBackend> = Arc::new(UnifiedHotkeyManager::new(
+    let hotkey_mgr = crate::platform::hotkey_backend(
         cfg.hotkey_suppress_conflicts,
         Some(Arc::new(move |_act: &str| {
             let Some(st) = state_slot_suppress
@@ -380,7 +378,7 @@ async fn main() {
             }
             false
         })),
-    ));
+    );
 
     let state_slot_pos = Arc::clone(&state_slot);
     let catalog_for_hud = label_catalog.clone();
