@@ -370,9 +370,10 @@ pub trait OverlayBackend: Send + Sync {
         true
     }
 
-    /// Default reports capture-visible; Windows overrides with its actual WDA state.
+    /// `true` means the overlay may appear in screen capture and must be hidden
+    /// before capturing a frame; backends with no such concept return `false`.
     fn capture_visible(&self) -> bool {
-        true
+        false
     }
 
     fn raw_window_id(&self) -> Option<OverlayId>;

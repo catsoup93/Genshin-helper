@@ -186,7 +186,7 @@ impl LayeredWindowHost {
     }
 
     pub fn capture_visible(&self) -> bool {
-        true
+        false
     }
 
     pub fn raw_hwnd(&self) -> Option<isize> {
