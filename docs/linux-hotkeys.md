@@ -151,6 +151,31 @@ On niri, sway, or other compositors without this Hyprland query, the app falls
 back to the capture stream/output-origin model. Use
 `GH_OVERLAY_OUTPUT=<output-name>` when the game is not on the first output.
 
+Game windows are matched by `Genshin Impact`/`原神` in the title or class, or by
+the Wine/Proton classes `genshinimpact.exe`, `steam_app_*`, and `steam_proton`.
+
+If the Hyprland window size and the PipeWire WINDOW stream size disagree, the
+app logs one rate-limited warning naming both sizes. That usually means the
+portal captured the wrong window. Tracking continues unchanged; restart capture
+or re-select the game window if the sizes are wrong.
+
+### ScreenCast restore token
+
+The portal restore token is stored at:
+
+```text
+${XDG_DATA_HOME:-$HOME/.local/share}/genshin-helper/cache/portal_screencast_token
+```
+
+`GH_PORTAL_TOKEN_FILE=<path>` overrides that location. To forget the saved
+capture choice and force a new portal picker next start:
+
+```bash
+GenshinHelper --reset-capture
+```
+
+The flag deletes the token file (if present), prints its path, and exits.
+
 The toast debug action is:
 
 ```bash

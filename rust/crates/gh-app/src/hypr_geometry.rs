@@ -12,12 +12,42 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const FORCE_CHECK: Duration = Duration::from_millis(100);
+/// Classes used by Genshin under Wine/Proton. `genshinimpact.exe` is the game
+/// itself; `steam_proton` is the generic Proton wrapper class.
+const GAME_CLASS_HINTS: [&str; 3] = ["genshinimpact.exe", "steam_app_", "steam_proton"];
 static QUERY_WARNING: Once = Once::new();
+static STREAM_SIZE_WARNING: Once = Once::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CompositorGeometry {
     pub window_rect: RectI32,
     pub monitor_rect: RectI32,
+    /// Monitor scale factor used to convert Hyprland's logical coordinates
+    /// back to physical pixels.
+    pub scale: f64,
+}
+
+/// Warns once when the selected PipeWire window does not match the geometry of
+/// the game window found by Hyprland. This is diagnostic only: the capture
+/// stream and tracking behavior are left unchanged.
+pub(crate) fn warn_stream_size_mismatch(geometry: CompositorGeometry, stream: RectI32) {
+    let scale = geometry.scale.max(0.1);
+    let expected_w = (geometry.window_rect.width as f64 * scale).round() as i32;
+    let expected_h = (geometry.window_rect.height as f64 * scale).round() as i32;
+    if expected_w <= 0 || expected_h <= 0 {
+        return;
+    }
+    if (expected_w - stream.width).abs() <= 2 && (expected_h - stream.height).abs() <= 2 {
+        return;
+    }
+    STREAM_SIZE_WARNING.call_once(|| {
+        tracing::warn!(
+            target: "gh_app::geometry",
+            "[Geometry] Hyprland game window is {expected_w}x{expected_h} but the PipeWire capture stream is {}x{}; the capture source looks like the wrong window. Tracking continues unchanged.",
+            stream.width,
+            stream.height
+        );
+    });
 }
 
 pub(crate) struct GeometryCache {
@@ -144,7 +174,8 @@ fn parse_geometry(
             let candidate = candidate.to_ascii_lowercase();
             title.contains(&candidate) || class.contains(&candidate)
         }) || title.contains("genshin")
-            || class.contains("genshin");
+            || class.contains("genshin")
+            || GAME_CLASS_HINTS.iter().any(|hint| class.contains(hint));
         if !wanted {
             continue;
         }
@@ -195,6 +226,7 @@ fn parse_geometry(
     Some(CompositorGeometry {
         window_rect,
         monitor_rect,
+        scale,
     })
 }
 
@@ -215,7 +247,8 @@ mod tests {
 
     const MONITORS: &str = r#"[
         {"id":0,"name":"DP-1","x":5000,"y":2030,"width":3840,"height":2160,"scale":1.5},
-        {"id":1,"name":"DP-2","x":7560,"y":2030,"width":1920,"height":1080,"scale":1.0}
+        {"id":1,"name":"DP-2","x":7560,"y":2030,"width":1920,"height":1080,"scale":1.0},
+        {"id":2,"name":"DP-3","x":0,"y":0,"width":3840,"height":2160,"scale":1.0}
     ]"#;
 
     #[test]
@@ -256,6 +289,27 @@ mod tests {
             .expect("fullscreen");
         assert_eq!(geometry.window_rect, geometry.monitor_rect);
         assert_eq!(geometry.monitor_rect.width, 1920);
+    }
+
+    #[test]
+    fn steam_proton_fullscreen_matches_4k_monitor() {
+        let clients = r#"[{
+            "mapped":true,"at":[0,0],"size":[3840,2160],
+            "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2
+        }]"#;
+        let geometry = parse_geometry(clients, MONITORS, &["Genshin Impact"])
+            .expect("steam_proton fullscreen");
+        assert_eq!(
+            geometry.window_rect,
+            RectI32 {
+                x: 0,
+                y: 0,
+                width: 3840,
+                height: 2160
+            }
+        );
+        assert_eq!(geometry.window_rect, geometry.monitor_rect);
+        assert_eq!(geometry.scale, 1.0);
     }
 
     #[test]

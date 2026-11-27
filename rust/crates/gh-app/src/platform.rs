@@ -144,7 +144,12 @@ impl WindowQuery for LinuxWindowQuery {
         let source_is_window = self.capture.source_is_window();
         let geometry = self.geometry.latest();
         let (monitor_rect, window_rect_logical) = match geometry {
-            Some(geometry) => (Some(geometry.monitor_rect), Some(geometry.window_rect)),
+            Some(geometry) => {
+                if source_is_window {
+                    crate::hypr_geometry::warn_stream_size_mismatch(geometry, rect);
+                }
+                (Some(geometry.monitor_rect), Some(geometry.window_rect))
+            }
             None => (self.capture.monitor_rect(), None),
         };
         Some(GameDisplayInfo {

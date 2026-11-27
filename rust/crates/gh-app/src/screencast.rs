@@ -1034,6 +1034,18 @@ fn token_path() -> Option<PathBuf> {
     Some(gh_core::paths::resolve_paths().cache_dir.join(TOKEN_FILE))
 }
 
+/// Deletes the persisted ScreenCast restore token.
+///
+/// Returns the token path and whether a file was actually removed.
+pub(crate) fn reset_restore_token() -> Result<(PathBuf, bool), String> {
+    let path = token_path().ok_or_else(|| "could not resolve the token path".to_owned())?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok((path, true)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((path, false)),
+        Err(err) => Err(format!("could not delete {}: {err}", path.display())),
+    }
+}
+
 fn load_restore_token() -> Option<String> {
     let path = token_path()?;
     let token = std::fs::read_to_string(path).ok()?;

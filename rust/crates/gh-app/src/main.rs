@@ -127,6 +127,11 @@ pub struct CliArgs {
     #[arg(long, value_name = "PATH")]
     pub capture_file: Option<PathBuf>,
 
+    /// Delete the saved xdg-desktop-portal ScreenCast restore token and exit
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    pub reset_capture: bool,
+
     /// Skip acquiring the Win32 single-instance mutex
     #[arg(long)]
     pub no_mutex: bool,
@@ -280,6 +285,23 @@ async fn main() {
         .try_init();
 
     let args = CliArgs::parse();
+
+    #[cfg(target_os = "linux")]
+    if args.reset_capture {
+        match crate::screencast::reset_restore_token() {
+            Ok((path, true)) => {
+                println!("Deleted ScreenCast restore token: {}", path.display());
+            }
+            Ok((path, false)) => {
+                println!("No ScreenCast restore token present at: {}", path.display());
+            }
+            Err(err) => {
+                eprintln!("[--reset-capture] {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if let Some(CliCommand::Ctl { action, list }) = args.command.as_ref() {
         match run_ctl(&args, action.as_deref(), *list).await {
