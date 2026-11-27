@@ -6,6 +6,8 @@
 pub mod callbacks;
 pub mod config_watcher;
 pub mod diagnostics;
+#[cfg(unix)]
+pub mod file_capture;
 pub mod log_buffer;
 pub mod minimap_recorder;
 pub mod mmap_guide;
@@ -108,6 +110,11 @@ pub struct CliArgs {
     /// Override explicit `config.json` path
     #[arg(long)]
     pub config: Option<PathBuf>,
+
+    /// Linux test harness: play a recorded video as the capture source
+    #[cfg(unix)]
+    #[arg(long, value_name = "PATH")]
+    pub capture_file: Option<PathBuf>,
 
     /// Skip acquiring the Win32 single-instance mutex
     #[arg(long)]
@@ -252,7 +259,26 @@ async fn main() {
         }
     }
 
+    #[cfg(unix)]
+    let (capturer, window_query) = match args.capture_file.as_deref() {
+        Some(path) => match crate::file_capture::open_file_backends(path) {
+            Ok(backends) => {
+                tracing::info!("[Capture] Playing video file: {}", path.display());
+                backends
+            }
+            Err(err) => {
+                tracing::error!("[Capture] Could not open {}: {err}", path.display());
+                std::process::exit(1);
+            }
+        },
+        None => (
+            crate::platform::capture_backend(),
+            crate::platform::window_query_backend(),
+        ),
+    };
+    #[cfg(windows)]
     let capturer = crate::platform::capture_backend();
+    #[cfg(windows)]
     let window_query = crate::platform::window_query_backend();
     let ocr: Option<Arc<dyn OcrProvider>> = WindowsOcrService::try_new()
         .ok()
