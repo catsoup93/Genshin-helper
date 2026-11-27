@@ -7,13 +7,11 @@ pkgs.mkShell {
     clang
   ];
   packages = with pkgs; [
-    rustc
-    cargo
-    clippy
-    rustfmt
-    rust-analyzer
+    rustup
     cargo-nextest
+    cargo-xwin
     ffmpeg
+    llvm
   ];
   buildInputs = with pkgs; [
     pipewire
