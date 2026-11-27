@@ -33,7 +33,7 @@ use gh_core::i18n::{get_language, set_language, t};
 use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::nav_controller::NavigationController;
 use gh_core::paths::{AppPaths, RuntimeMode};
-use gh_core::platform::CaptureBackend;
+use gh_core::platform::{CaptureBackend, WindowQuery};
 use gh_core::traits::{ConflictAdvisor, DiagnosticService, OcrProvider, ServerCallbacks};
 use gh_core::{APP_VERSION, CoreResult, DEFAULT_SYNC_HOST};
 use gh_cv::global_relocator::TeyvatGlobalRelocator;
@@ -243,6 +243,7 @@ async fn main() {
     }
 
     let capturer: Arc<dyn CaptureBackend> = Arc::new(ScreenCapturer::new(DIB_POOL_SLOTS));
+    let window_query: Arc<dyn WindowQuery> = Arc::new(WindowFinder);
     let ocr: Option<Arc<dyn OcrProvider>> = WindowsOcrService::try_new()
         .ok()
         .map(|s| Arc::new(s) as Arc<dyn OcrProvider>);
@@ -368,12 +369,12 @@ async fn main() {
                 .unwrap_or_else(|e| e.into_inner())
                 .hwnd;
             if let Some(hw) = hwnd
-                && WindowFinder::is_window_foreground(hw)
+                && st.window_query.is_window_foreground(hw)
             {
                 return true;
             }
             if let Some(hud_hw) = st.nav_hud.hwnd()
-                && WindowFinder::is_window_foreground(hud_hw)
+                && st.window_query.is_window_foreground(hud_hw)
             {
                 return true;
             }
@@ -420,6 +421,7 @@ async fn main() {
         DiagnosticManager::new(
             paths.clone(),
             Arc::clone(&capturer),
+            Arc::clone(&window_query),
             Some(Arc::clone(&locator)),
             Arc::clone(&config_arc),
             Arc::new(move || srv_for_diag.last_browser_state()),
@@ -480,6 +482,7 @@ async fn main() {
         locator: Some(locator),
         state_machine: Mutex::new(MapScreenStateMachine::new()),
         capturer,
+        window_query: Arc::clone(&window_query),
         server: server.clone(),
         lan_companion: Arc::clone(&lan_companion),
         nav_hud: Arc::clone(&nav_hud),

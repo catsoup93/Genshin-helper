@@ -17,7 +17,6 @@ use gh_hud::layered::query_monitor_work_area;
 use gh_hud::mmap_overlay::MMapOverlayMode;
 use gh_hud::toast::ToastKind;
 use gh_net::pin_guide::HoYoLABLabelCatalog;
-use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::check_uipi_status;
 use gh_win32::runtime::HighResTimer;
 use serde_json::{Map, Value, json};
@@ -167,7 +166,7 @@ fn step_map_frame(
     let view = match state.mmap_view.as_ref() {
         Some(engine) if p.guide_view && step.state != MapState::Closed => {
             // Mouse hotspot in client px; the game cursor is masked out of the motion estimate.
-            let cursor = WindowFinder::cursor_screen_pos()
+            let cursor = state.window_query.cursor_screen_pos()
                 .map(|(x, y)| (f64::from(x - p.cl), f64::from(y - p.ct)))
                 .filter(|&(x, y)| x >= 0.0 && y >= 0.0 && x < f64::from(p.cw) && y < f64::from(p.ch));
             Some(engine.step(Arc::clone(&frame), step.check.slider_res.as_ref(), cursor, p.guide_map))
@@ -752,7 +751,17 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
         {
             Some(cached)
         } else {
-            let found = WindowFinder::get_game_window(&WINDOW_TITLES, false);
+            let found = state.window_query.find_game_window(&WINDOW_TITLES, false).map(
+                |window| {
+                    (
+                        window.id,
+                        window.rect.x,
+                        window.rect.y,
+                        window.rect.width,
+                        window.rect.height,
+                    )
+                },
+            );
             cached_win_info = found;
             cached_win_mono = Some(tick_start);
             found
@@ -908,7 +917,7 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             continue;
         }
 
-        let is_fg = WindowFinder::is_window_foreground(hwnd);
+        let is_fg = state.window_query.is_window_foreground(hwnd);
         let sm_state = state
             .state_machine
             .lock()
@@ -934,9 +943,14 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
                 hud_hwnds.push(rh);
             }
             let keep_hud = (nav_hud_visible || state.is_radar_active())
-                && WindowFinder::is_game_visible_unfocused(
+                && state.window_query.is_game_visible_unfocused(
                     hwnd,
-                    (left, top, width, height),
+                    RectI32 {
+                        x: left,
+                        y: top,
+                        width,
+                        height,
+                    },
                     &hud_hwnds,
                     true,
                 );

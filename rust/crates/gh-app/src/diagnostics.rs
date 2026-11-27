@@ -11,7 +11,7 @@ use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::i18n::get_language;
 use gh_core::paths::{AppPaths, RuntimeMode};
-use gh_core::platform::CaptureBackend;
+use gh_core::platform::{CaptureBackend, WindowQuery};
 use gh_core::traits::DiagnosticService;
 use gh_core::ui_layout::{compute_ui_layout, detect_hdr_clipping};
 use gh_core::{APP_VERSION, CoreError, CoreResult};
@@ -22,6 +22,7 @@ use gh_hud::fonts::HudFonts;
 use gh_net::sync_server::decode_png_base64;
 #[cfg(test)]
 use gh_win32::capture::ScreenCapturer;
+#[cfg(test)]
 use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::is_process_elevated;
 use gh_win32::locale::Win32LocaleProvider;
@@ -581,6 +582,7 @@ fn write_bundle_zip(bundle_dir: &Path, zip_path: &Path, folder_name: &str) -> Co
 pub struct DiagnosticManager {
     paths: AppPaths,
     capturer: Arc<dyn CaptureBackend>,
+    window_query: Arc<dyn WindowQuery>,
     locator: Option<Arc<MapLocator>>,
     config: Arc<RwLock<AppConfig>>,
     read_browser_state: BrowserStateReader,
@@ -596,6 +598,7 @@ impl DiagnosticManager {
     pub fn new(
         paths: AppPaths,
         capturer: Arc<dyn CaptureBackend>,
+        window_query: Arc<dyn WindowQuery>,
         locator: Option<Arc<MapLocator>>,
         config: Arc<RwLock<AppConfig>>,
         read_browser_state: BrowserStateReader,
@@ -605,6 +608,7 @@ impl DiagnosticManager {
         Self {
             paths,
             capturer,
+            window_query,
             locator,
             config,
             read_browser_state,
@@ -830,22 +834,19 @@ impl DiagnosticManager {
         let mut game_hwnd: Option<isize> = env_health.get("game_hwnd").and_then(Value::as_i64).map(|v| v as isize);
         let mut game_rect = game_rect_override.or_else(|| (self.read_game_rect)());
         if game_rect.is_none_or(|r| r.width < 800 || r.height < 500) {
-            if let Some((hwnd, l, t, w, h)) =
-                WindowFinder::get_game_window(&DEFAULT_WINDOW_TITLES, false)
+            if let Some(window) = self
+                .window_query
+                .find_game_window(&DEFAULT_WINDOW_TITLES, false)
             {
-                game_hwnd = Some(hwnd);
-                game_rect = Some(RectI32 {
-                    x: l,
-                    y: t,
-                    width: w,
-                    height: h,
-                });
+                game_hwnd = Some(window.id);
+                game_rect = Some(window.rect);
             }
         } else if game_hwnd.is_none()
-            && let Some((hwnd, _, _, _, _)) =
-                WindowFinder::get_game_window(&DEFAULT_WINDOW_TITLES, false)
+            && let Some(window) = self
+                .window_query
+                .find_game_window(&DEFAULT_WINDOW_TITLES, false)
         {
-            game_hwnd = Some(hwnd);
+            game_hwnd = Some(window.id);
         }
 
         let client_arr = game_rect.map(|r| [r.x, r.y, r.width, r.height]);
@@ -1769,6 +1770,7 @@ mod tests {
         let mgr = DiagnosticManager::new(
             paths.clone(),
             Arc::new(ScreenCapturer::new(2)),
+            Arc::new(WindowFinder),
             None,
             Arc::new(RwLock::new(AppConfig::default())),
             Arc::new(Map::new),
@@ -1887,6 +1889,7 @@ mod tests {
         let bare_mgr = DiagnosticManager::new(
             paths,
             Arc::new(ScreenCapturer::new(2)),
+            Arc::new(WindowFinder),
             None,
             Arc::new(RwLock::new(AppConfig::default())),
             Arc::new(Map::new),
@@ -1920,6 +1923,7 @@ mod tests {
         let mgr = DiagnosticManager::new(
             paths,
             Arc::new(ScreenCapturer::new(2)),
+            Arc::new(WindowFinder),
             None,
             Arc::new(RwLock::new(AppConfig::default())),
             Arc::new(Map::new),

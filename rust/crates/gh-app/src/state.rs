@@ -15,7 +15,7 @@ use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::{FloorResolver, NavPin, NavigationController};
 use gh_core::paths::AppPaths;
-use gh_core::platform::CaptureBackend;
+use gh_core::platform::{CaptureBackend, WindowQuery};
 use gh_core::protocol::format_hotkey_display_name;
 use gh_core::route_doc::{
     RouteStopKind, delete_saved_route, list_saved_routes, load_saved_route,
@@ -42,8 +42,7 @@ use gh_net::pin_guide::{HoYoLABLabelCatalog, PinGuide, PinGuideFetcher, PinIconC
 use gh_net::sync_server::{HOTKEY_ACTIONS, SyncServer};
 use gh_win32::audio::AudioFeedback;
 #[cfg(test)]
-use gh_win32::capture::ScreenCapturer;
-use gh_win32::capture::WindowFinder;
+use gh_win32::capture::{ScreenCapturer, WindowFinder};
 use gh_win32::game_settings::UipiStatus;
 use gh_win32::hotkey::UnifiedHotkeyManager;
 use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
@@ -219,6 +218,7 @@ pub struct AppState {
     pub locator: Option<Arc<MapLocator>>,
     pub state_machine: Mutex<MapScreenStateMachine>,
     pub capturer: Arc<dyn CaptureBackend>,
+    pub window_query: Arc<dyn WindowQuery>,
     pub server: SyncServer,
     pub lan_companion: Arc<LanCompanionServer>,
     pub nav_hud: Arc<NavMiniHud>,
@@ -1566,7 +1566,7 @@ impl AppState {
     /// tab (no fresh `visible` report), and always on a single monitor where the browser sits
     /// behind the game even if Chromium's occlusion tracking misreports it.
     pub fn native_feedback_wanted(&self) -> bool {
-        WindowFinder::get_monitor_count() <= 1 || !self.server.any_map_tab_visible()
+        self.window_query.monitor_count() <= 1 || !self.server.any_map_tab_visible()
     }
 
     pub fn handle_hotkey_action(&self) {
@@ -1577,23 +1577,16 @@ impl AppState {
             (gs.hwnd, gs.rect)
         };
         if rect.is_none_or(|r| r.width < 1000 || r.height < 600)
-            && let Some((hwnd_found, l, t, w, h)) =
-                WindowFinder::get_game_window(&WINDOW_TITLES, true)
+            && let Some(found) = self.window_query.find_game_window(&WINDOW_TITLES, true)
         {
-            let r = RectI32 {
-                x: l,
-                y: t,
-                width: w,
-                height: h,
-            };
-            rect = Some(r);
-            if hwnd_found != 0 {
-                game_hwnd = Some(hwnd_found);
+            rect = Some(found.rect);
+            if found.id != 0 {
+                game_hwnd = Some(found.id);
             }
             let mut gs = self.game_state.lock().unwrap_or_else(|e| e.into_inner());
-            gs.rect = Some(r);
-            if hwnd_found != 0 {
-                gs.hwnd = Some(hwnd_found);
+            gs.rect = Some(found.rect);
+            if found.id != 0 {
+                gs.hwnd = Some(found.id);
             }
         }
 
@@ -2597,6 +2590,7 @@ pub fn make_test_state_with_db(
 
     let config = Arc::new(RwLock::new(cfg.clone()));
     let capturer = Arc::new(ScreenCapturer::new(2));
+    let window_query: Arc<dyn WindowQuery> = Arc::new(WindowFinder);
     let maps_db = custom_maps_db.unwrap_or_else(|| Arc::new(MultimapDb::default()));
     let hd_provider = Arc::new(
         HoyolabHdTileProvider::new(
@@ -2646,6 +2640,7 @@ pub fn make_test_state_with_db(
         DiagnosticManager::new(
             paths.clone(),
             Arc::clone(&capturer),
+            Arc::clone(&window_query),
             None,
             Arc::clone(&config),
             Arc::new(move || srv_for_bs.last_browser_state()),
@@ -2679,6 +2674,7 @@ pub fn make_test_state_with_db(
         locator: None,
         state_machine: Mutex::new(MapScreenStateMachine::with_anchors_path(None)),
         capturer,
+        window_query,
         server,
         lan_companion,
         nav_hud: Arc::new(NavMiniHud::new(gh_hud::nav_hud::NavHudConfig {

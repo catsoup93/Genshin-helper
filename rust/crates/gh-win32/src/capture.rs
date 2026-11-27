@@ -8,8 +8,10 @@ use crate::wgc_hdr::{
     MonitorHdrInfo, WgcHdrManager, WgcWindowCaptureOutcome, WgcWindowManager,
     probe_hdr_monitor_for_region,
 };
-use gh_core::frame::{FrameBuf, PixelFormat};
-use gh_core::platform::{CaptureBackend, WindowCaptureOutcome};
+use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
+use gh_core::platform::{
+    CaptureBackend, WindowCaptureOutcome, WindowInfo, WindowQuery,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -1410,6 +1412,54 @@ impl CaptureBackend for ScreenCapturer {
 
     fn close(&self) {
         ScreenCapturer::close(self);
+    }
+}
+
+impl WindowQuery for WindowFinder {
+    fn find_game_window(&self, titles: &[&str], include_minimized: bool) -> Option<WindowInfo> {
+        WindowFinder::get_game_window(titles, include_minimized).map(
+            |(id, left, top, width, height)| WindowInfo {
+                id,
+                rect: RectI32 {
+                    x: left,
+                    y: top,
+                    width,
+                    height,
+                },
+            },
+        )
+    }
+
+    fn is_window_foreground(&self, window: isize) -> bool {
+        WindowFinder::is_window_foreground(window)
+    }
+
+    fn is_game_visible_unfocused(
+        &self,
+        window: isize,
+        game_rect: RectI32,
+        hud_windows: &[isize],
+        allow_partial: bool,
+    ) -> bool {
+        WindowFinder::is_game_visible_unfocused(
+            window,
+            (
+                game_rect.x,
+                game_rect.y,
+                game_rect.width,
+                game_rect.height,
+            ),
+            hud_windows,
+            allow_partial,
+        )
+    }
+
+    fn cursor_screen_pos(&self) -> Option<(i32, i32)> {
+        WindowFinder::cursor_screen_pos()
+    }
+
+    fn monitor_count(&self) -> usize {
+        WindowFinder::get_monitor_count()
     }
 }
 

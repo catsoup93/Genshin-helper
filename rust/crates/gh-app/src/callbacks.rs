@@ -13,7 +13,6 @@ use gh_core::{CoreError, CoreResult};
 use gh_hud::toast::ToastKind;
 use gh_net::pin_guide::HoYoLABLabelCatalog;
 use gh_net::sync_server::HOTKEY_ACTIONS;
-use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::launch_genshin_borderless;
 use gh_win32::switcher::WindowSwitcher;
 use serde_json::{Map, Value, json};
@@ -86,7 +85,7 @@ impl ServerCallbacks for AppServerCallbacks {
             "display_name_radar_toggle": self.state.hotkey_mgr.get_display_name("radar_toggle"),
             "hotkey_suppress_conflicts": cfg.hotkey_suppress_conflicts,
             "locked_target": locked_target_val,
-            "monitor_count": WindowFinder::get_monitor_count(),
+            "monitor_count": self.state.window_query.monitor_count(),
             "engine_active": engine_active,
             "language": get_language(),
             "language_setting": cfg.language,
@@ -816,7 +815,11 @@ impl ServerCallbacks for AppServerCallbacks {
 
         if !dry_run
             && !force
-            && WindowFinder::get_game_window(&crate::state::WINDOW_TITLES, false).is_some()
+            && self
+                .state
+                .window_query
+                .find_game_window(&crate::state::WINDOW_TITLES, false)
+                .is_some()
         {
             let rect = self
                 .state
