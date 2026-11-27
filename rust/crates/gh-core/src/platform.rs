@@ -286,6 +286,7 @@ pub trait OverlaySurface {
 
     /// Callers pass premultiplied RGBA8 pixels; the backend converts them to its
     /// native surface format (for example BGRA on Windows).
+    #[allow(clippy::too_many_arguments)]
     fn present_premultiplied_rgba(
         &mut self,
         x: i32,
@@ -299,6 +300,7 @@ pub trait OverlaySurface {
 
     /// Callers pass straight RGBA8 pixels; the backend converts them to its
     /// native surface format and premultiplies if required.
+    #[allow(clippy::too_many_arguments)]
     fn present_straight_rgba(
         &mut self,
         x: i32,
