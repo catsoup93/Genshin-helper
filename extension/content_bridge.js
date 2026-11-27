@@ -64,6 +64,13 @@
         if (!msg || typeof msg !== 'object') return;
         reconnectAttempt = 0;
         if (msg.kind === 'SERVER_EVENT' || msg.kind === 'CONNECTION_STATUS') {
+          if (msg.kind === 'SERVER_EVENT' && msg.data && msg.data.type === 'NAV_MARK_PIN') {
+            console.info('[Genshin Helper] bridge: NAV_MARK_PIN to page', {
+              seq: msg.data._seq,
+              pin_id: msg.data.pin_id,
+              action: msg.data.action
+            });
+          }
           window.postMessage(
             {
               __gh_ext: true,
@@ -117,6 +124,14 @@
     const { reqId, kind, path, method, body } = e.data;
     if (kind !== 'API_REQUEST' && !path) {
       return;
+    }
+    if (path === '/action_feedback' && body && typeof body === 'object') {
+      console.info('[Genshin Helper] bridge: action_feedback from page', {
+        status: body.status,
+        reason: body.reason,
+        pin_id: body.pin_id,
+        seq: body.seq
+      });
     }
 
     try {

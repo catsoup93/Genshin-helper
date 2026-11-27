@@ -1206,8 +1206,21 @@ impl AppState {
 
     pub fn broadcast_nav_mark(&self, pin: &NavPin, action: &str) -> bool {
         if !self.server.has_active_client(10.0) {
+            tracing::info!(
+                target: "gh_app::nav",
+                action = %action,
+                pin_id = %pin.id,
+                "NAV_MARK not sent: no active extension client"
+            );
             return false;
         }
+        tracing::info!(
+            target: "gh_app::nav",
+            action = %action,
+            pin_id = %pin.id,
+            map_id = pin.map_id,
+            "NAV_MARK broadcast to extension"
+        );
         self.server.broadcast(
             json!({
                 "type": "NAV_MARK_PIN",

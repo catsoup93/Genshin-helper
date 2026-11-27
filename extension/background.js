@@ -760,6 +760,14 @@ async function pollLoop(gen) {
         if (data.type === 'DIAGNOSTIC_CAPTURED' && data.folder_name) {
           attachHoYoLABViewportToBundle(data.folder_name);
         }
+        if (data.type === 'NAV_MARK_PIN') {
+          console.info('[Genshin Helper] NAV_MARK_PIN from app', {
+            seq: data._seq,
+            pin_id: data.pin_id,
+            action: data.action,
+            tabs: ports.size
+          });
+        }
         if (data.type === 'UNINSTALL_EXTENSION') {
           try {
             if (typeof chrome !== 'undefined' && chrome.management && typeof chrome.management.uninstallSelf === 'function') {
@@ -1264,6 +1272,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     }
     const method = (msg.method || 'GET').toUpperCase();
+    if (path === '/action_feedback') {
+      const feedback = (msg.body && typeof msg.body === 'object') ? msg.body : {};
+      console.info('[Genshin Helper] action_feedback -> app', {
+        status: feedback.status,
+        reason: feedback.reason,
+        pin_id: feedback.pin_id,
+        seq: feedback.seq
+      });
+    }
     const timeoutMs = path.startsWith('/cross_map_export')
       ? 30000
       : ((path.startsWith('/trigger_diagnostic') || path.startsWith('/attach_diagnostic_browser'))

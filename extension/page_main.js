@@ -3702,7 +3702,14 @@
     // =========================================================================
     // 5.1 In-game Mark / Unmark of the exact Mini-HUD target (no Alt+Tab)
     // =========================================================================
-    function _sendNavMarkFeedback(action, status, title, seq, pinId = null) {
+    function _sendNavMarkFeedback(action, status, title, seq, pinId = null, reason = '') {
+        console.info('[Genshin Helper] nav_mark:feedback', {
+            action,
+            status,
+            reason,
+            pin_id: (pinId !== null && pinId !== undefined) ? String(pinId) : '',
+            seq: typeof seq === 'number' ? seq : 0
+        });
         apiRequest('/action_feedback', {
             method: 'POST',
             body: {
@@ -3711,6 +3718,7 @@
                 status: status,
                 title: title || '',
                 detail: '',
+                reason: reason || '',
                 pin_id: (pinId !== null && pinId !== undefined) ? String(pinId) : '',
                 seq: typeof seq === 'number' ? seq : 0
             }
@@ -4440,6 +4448,11 @@
             const seq = typeof data._seq === 'number' ? data._seq : 0;
             const pinId = (data && data.pin_id !== undefined && data.pin_id !== null) ? String(data.pin_id) : '';
             const name = (data && data.name) || tr('page.sync.default_pin_title');
+            console.info('[Genshin Helper] nav_mark:received', {
+                action,
+                seq,
+                pin_id: pinId
+            });
             let restoreView = null;
             let ctx = null;
             try {
@@ -4447,15 +4460,35 @@
                 const lng = Number(data.lng);
                 ctx = findMapContext();
                 const targetMapId = data.map_id ? parseInt(data.map_id, 10) : 2;
-                if (!ctx || !ctx.map || !Number.isFinite(lat) || !Number.isFinite(lng) || targetMapId !== getCurrentWebMapId()) {
-                    _sendNavMarkFeedback(action, 'error', name, seq, pinId);
+                const currentMapId = getCurrentWebMapId();
+                let reason = '';
+                if (!ctx || !ctx.map) {
+                    reason = 'no_map_context';
+                } else if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+                    reason = 'invalid_coords';
+                } else if (targetMapId !== currentMapId) {
+                    reason = 'map_mismatch';
+                }
+                console.info('[Genshin Helper] nav_mark:context', {
+                    has_ctx: Boolean(ctx),
+                    has_map: Boolean(ctx && ctx.map),
+                    current_map_id: currentMapId,
+                    target_map_id: targetMapId,
+                    reason
+                });
+                if (reason) {
+                    _sendNavMarkFeedback(action, 'error', name, seq, pinId, reason);
                     return;
                 }
                 _ensureMarkRedrawHooks(ctx);
                 const found = _findMarkerForPin(ctx, data.pin_id, lat, lng);
+                console.info('[Genshin Helper] nav_mark:marker', {
+                    found: Boolean(found),
+                    has_marker: Boolean(found && found.marker)
+                });
                 if (!found) {
                     setLog(tr('page.nav.pin_not_found', { name }), '#f59e0b');
-                    _sendNavMarkFeedback(action, 'not_found', name, seq, pinId);
+                    _sendNavMarkFeedback(action, 'not_found', name, seq, pinId, 'pin_not_found');
                     return;
                 }
                 const markerPid = found.marker && (found.marker.pointId ?? found.marker.id);
@@ -4464,7 +4497,7 @@
                 if (action === 'mark' && ((found.marker && found.marker.marked) || storeRec)) {
                     _syncMarkerVisualState(ctx, found.marker, true, storeRec || (found.marker && found.marker.marked) || true, true);
                     _redrawCiLayer(ctx.ciLayer);
-                    _sendNavMarkFeedback(action, 'already_marked', name, seq, targetPid);
+                    _sendNavMarkFeedback(action, 'already_marked', name, seq, targetPid, 'already_marked');
                     if (playerLastState && typeof playerLastState.lat === 'number' && typeof playerLastState.lng === 'number') {
                         pushNearbyPinsToServer(
                             playerLastState.lat,
@@ -4486,9 +4519,15 @@
                 await _waitUntil(() => Boolean(findGhimButton() || findAlreadyMarkedButton()), 2600);
                 const markBtn = findGhimButton();
                 const unmarkBtn = findAlreadyMarkedButton();
+                console.info('[Genshin Helper] nav_mark:buttons', {
+                    mark: Boolean(markBtn),
+                    unmark: Boolean(unmarkBtn),
+                    popup: Boolean(findPopupContainer())
+                });
 
                 let status = null;
                 let actionBtn = null;
+                let failReason = '';
                 if (action === 'mark') {
                     if (markBtn) {
                         actionBtn = markBtn;
@@ -4515,15 +4554,20 @@
                         }
                         return Boolean(findGhimButton()) || (hadStoreBefore && !storeHas) || (hadMarkerBefore && !markerHas && !storeHas);
                     }, 3500);
+                    console.info('[Genshin Helper] nav_mark:click', { confirmed, action });
                     if (confirmed) {
                         status = (action === 'mark') ? 'marked' : 'unmarked';
                     } else {
                         setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
                         status = 'error';
+                        failReason = 'click_unconfirmed';
                     }
                 } else if (!status) {
                     setLog(tr('page.sync.no_mark_btn'), '#f59e0b');
                     status = 'error';
+                    failReason = findPopupContainer()
+                        ? (action === 'mark' ? 'no_mark_button' : 'no_unmark_button')
+                        : 'popup_unavailable';
                 }
 
                 if (status === 'marked' || status === 'already_marked') {
@@ -4546,7 +4590,7 @@
                 if (status === 'marked' || status === 'unmarked') {
                     setLog(tr(action === 'mark' ? 'page.nav.marked' : 'page.nav.unmarked', { name }), '#22c55e');
                 }
-                _sendNavMarkFeedback(action, status, name, seq, targetPid || pinId);
+                _sendNavMarkFeedback(action, status, name, seq, targetPid || pinId, failReason);
 
                 closeOpenPopup();
                 await _waitUntil(() => !findPopupContainer(), 400);
@@ -4589,7 +4633,7 @@
                 if (restoreView && ctx && ctx.map && typeof ctx.map.setView === 'function') {
                     try { ctx.map.setView(restoreView.center, restoreView.zoom, { animate: false }); } catch (err) { /* ignore */ }
                 }
-                _sendNavMarkFeedback(action, 'error', name, seq, pinId);
+                _sendNavMarkFeedback(action, 'error', name, seq, pinId, 'exception');
             }
         });
         navMarkChain = task.catch(() => {});
@@ -4662,28 +4706,53 @@
         return getText(el).replace(/\s+/g, ' ').trim().toLowerCase();
     }
 
+    function isMarkButtonLabel(norm) {
+        if (!norm) return false;
+        if (
+            norm.includes('bỏ ghim') ||
+            norm.includes('hủy ghim') ||
+            norm.includes('huỷ ghim') ||
+            norm.includes('đã ghim') ||
+            norm.includes('unpin') ||
+            norm.includes('unmark') ||
+            norm.includes('marked') ||
+            norm.includes('remove pin')
+        ) {
+            return false;
+        }
+        return (
+            norm === 'ghim' ||
+            norm === 'mark' ||
+            norm === 'pin' ||
+            norm === 'mark pin' ||
+            norm === 'add pin' ||
+            norm === 'pin on map'
+        );
+    }
+
+    function isAlreadyMarkedButtonLabel(norm) {
+        if (!norm) return false;
+        return (
+            norm === 'bỏ ghim' ||
+            norm === 'hủy ghim' ||
+            norm === 'huỷ ghim' ||
+            norm === 'đã ghim' ||
+            norm === 'unmark' ||
+            norm === 'marked' ||
+            norm === 'unpin' ||
+            norm === 'pinned' ||
+            norm === 'remove pin' ||
+            norm === 'marked as found'
+        );
+    }
+
     function findGhimButton() {
         try {
             const popup = findPopupContainer() || document;
             const candidates = Array.from(popup.querySelectorAll('.map-popup__btn, button, [role="button"]'));
             return candidates.find(el => {
                 if (el.offsetWidth === 0 || el.offsetHeight === 0 || isButtonDisabled(el)) return false;
-                const norm = normalizeBtnText(el);
-                if (!norm) return false;
-                if (
-                    norm.includes('nhiều') ||
-                    norm.includes('trong game') ||
-                    norm.includes('mới') ||
-                    norm.includes('đã') ||
-                    norm.includes('bỏ') ||
-                    norm.includes('hủy') ||
-                    norm.includes('huỷ') ||
-                    norm.includes('unmark') ||
-                    norm.includes('marked')
-                ) {
-                    return false;
-                }
-                return norm === 'ghim' || norm === 'mark';
+                return isMarkButtonLabel(normalizeBtnText(el));
             });
         } catch (e) { return null; }
     }
@@ -4705,15 +4774,7 @@
             const candidates = Array.from(popup.querySelectorAll('.map-popup__btn, button, [role="button"]'));
             return candidates.find(el => {
                 if (el.offsetWidth === 0 || el.offsetHeight === 0 || isButtonDisabled(el)) return false;
-                const norm = normalizeBtnText(el);
-                return (
-                    norm === 'bỏ ghim' ||
-                    norm === 'hủy ghim' ||
-                    norm === 'huỷ ghim' ||
-                    norm === 'đã ghim' ||
-                    norm === 'unmark' ||
-                    norm === 'marked'
-                );
+                return isAlreadyMarkedButtonLabel(normalizeBtnText(el));
             });
         } catch (e) { return null; }
     }

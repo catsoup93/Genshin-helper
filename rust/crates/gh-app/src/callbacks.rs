@@ -149,8 +149,17 @@ impl ServerCallbacks for AppServerCallbacks {
         let pin_id = json_str_trimmed(req.get("pin_id"));
         let title_raw = json_str_trimmed(req.get("title"));
         let detail_raw = json_str_trimmed(req.get("detail"));
+        let reason = json_str_trimmed(req.get("reason"));
 
         if event_type == "NAV_MARK" {
+            tracing::info!(
+                target: "gh_app::nav",
+                action = %action,
+                status = %status,
+                pin_id = %pin_id,
+                reason = %reason,
+                "NAV_MARK feedback from page"
+            );
             if matches!(status.as_str(), "error" | "no_nearby" | "not_found") {
                 if action != "unmark" && !pin_id.is_empty() {
                     let restored = {
