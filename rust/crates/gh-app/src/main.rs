@@ -13,6 +13,8 @@ pub mod minimap_recorder;
 pub mod mmap_guide;
 pub mod mmap_view;
 pub mod platform;
+#[cfg(target_os = "linux")]
+pub mod screencast;
 pub mod state;
 pub mod tracking_loop;
 pub mod updater;

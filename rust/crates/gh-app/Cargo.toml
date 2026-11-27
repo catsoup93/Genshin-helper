@@ -29,6 +29,11 @@ zip.workspace = true
 [target.'cfg(windows)'.dependencies]
 gh-win32.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
+pipewire.workspace = true
+futures-util.workspace = true
+
 [target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
