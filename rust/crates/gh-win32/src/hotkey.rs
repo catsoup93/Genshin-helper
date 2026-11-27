@@ -4,6 +4,7 @@
 //! suppress trigger VK only (never modifiers), gated by foreground game/HUD window.
 
 use crate::hotkey_conflicts::{MODIFIER_VKS, hotkey_to_vk_combo, lookup_mouse_alias};
+use gh_core::platform::HotkeyBackend;
 use gh_core::protocol::format_hotkey_display_name;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,8 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
-pub type HotkeyCallback = Arc<dyn Fn() + Send + Sync>;
-pub type ShouldSuppressFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub use gh_core::platform::{HotkeyCallback, HotkeySuppressFn as ShouldSuppressFn};
 
 /// Canonical 9 `AppConfig` hotkey action names in registration order.
 pub const HOTKEY_ACTION_NAMES: [&str; 9] = [
@@ -991,6 +991,54 @@ impl UnifiedHotkeyManager {
 impl Drop for UnifiedHotkeyManager {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+impl HotkeyBackend for UnifiedHotkeyManager {
+    fn register(
+        &self,
+        action: &str,
+        hotkey: &str,
+        callback: HotkeyCallback,
+        enabled: bool,
+        suppress_override: Option<bool>,
+    ) {
+        UnifiedHotkeyManager::register(
+            self,
+            action,
+            hotkey,
+            callback,
+            enabled,
+            suppress_override,
+        );
+    }
+
+    fn start(&self) -> bool {
+        UnifiedHotkeyManager::start(self)
+    }
+
+    fn stop(&self) {
+        UnifiedHotkeyManager::stop(self);
+    }
+
+    fn set_enabled(&self, action: &str, enabled: bool) -> bool {
+        UnifiedHotkeyManager::set_enabled(self, action, enabled)
+    }
+
+    fn set_suppress_triggers(&self, enabled: bool) {
+        UnifiedHotkeyManager::set_suppress_triggers(self, enabled);
+    }
+
+    fn set_should_suppress(&self, callback: Option<ShouldSuppressFn>) {
+        UnifiedHotkeyManager::set_should_suppress(self, callback);
+    }
+
+    fn update_binding(&self, action: &str, hotkey: &str) -> bool {
+        UnifiedHotkeyManager::update_binding(self, action, hotkey)
+    }
+
+    fn get_display_name(&self, action: &str) -> String {
+        UnifiedHotkeyManager::get_display_name(self, action)
     }
 }
 

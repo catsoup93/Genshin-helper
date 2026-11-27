@@ -15,7 +15,7 @@ use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::{FloorResolver, NavPin, NavigationController};
 use gh_core::paths::AppPaths;
-use gh_core::platform::{CaptureBackend, WindowQuery};
+use gh_core::platform::{CaptureBackend, HotkeyBackend, WindowQuery};
 use gh_core::protocol::format_hotkey_display_name;
 use gh_core::route_doc::{
     RouteStopKind, delete_saved_route, list_saved_routes, load_saved_route,
@@ -44,6 +44,7 @@ use gh_win32::audio::AudioFeedback;
 #[cfg(test)]
 use gh_win32::capture::{ScreenCapturer, WindowFinder};
 use gh_win32::game_settings::UipiStatus;
+#[cfg(test)]
 use gh_win32::hotkey::UnifiedHotkeyManager;
 use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
 use gh_win32::locale::Win32LocaleProvider;
@@ -233,7 +234,7 @@ pub struct AppState {
     pub hud_toast: Arc<HudToastOverlay>,
     pub audio: Arc<AudioFeedback>,
     pub tray: Mutex<Option<Arc<SystemTrayApp>>>,
-    pub hotkey_mgr: Arc<UnifiedHotkeyManager>,
+    pub hotkey_mgr: Arc<dyn HotkeyBackend>,
     pub conflict_advisor: Arc<HotkeyConflictAdvisor>,
     pub guide_fetcher: PinGuideFetcher,
     pub label_catalog: HoYoLABLabelCatalog,

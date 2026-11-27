@@ -33,7 +33,7 @@ use gh_core::i18n::{get_language, set_language, t};
 use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::nav_controller::NavigationController;
 use gh_core::paths::{AppPaths, RuntimeMode};
-use gh_core::platform::{CaptureBackend, WindowQuery};
+use gh_core::platform::{CaptureBackend, HotkeyBackend, WindowQuery};
 use gh_core::traits::{ConflictAdvisor, DiagnosticService, OcrProvider, ServerCallbacks};
 use gh_core::{APP_VERSION, CoreResult, DEFAULT_SYNC_HOST};
 use gh_cv::global_relocator::TeyvatGlobalRelocator;
@@ -345,7 +345,7 @@ async fn main() {
     let state_slot: Arc<Mutex<Option<Arc<AppState>>>> = Arc::new(Mutex::new(None));
 
     let state_slot_suppress = Arc::clone(&state_slot);
-    let hotkey_mgr = Arc::new(UnifiedHotkeyManager::new(
+    let hotkey_mgr: Arc<dyn HotkeyBackend> = Arc::new(UnifiedHotkeyManager::new(
         cfg.hotkey_suppress_conflicts,
         Some(Arc::new(move |_act: &str| {
             let Some(st) = state_slot_suppress
