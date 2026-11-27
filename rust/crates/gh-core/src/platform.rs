@@ -158,6 +158,10 @@ pub struct GameDisplayInfo {
     pub game_rect: RectI32,
     /// Monitor rectangle in compositor logical coordinates, when known.
     pub monitor_rect: Option<RectI32>,
+    /// Game-window rectangle in compositor logical coordinates, when a passive
+    /// compositor query is available. `None` means "assume the window fills its
+    /// monitor" (fullscreen/fallback).
+    pub window_rect_logical: Option<RectI32>,
     /// True when the portal source is a single window, so the overlay is not
     /// part of the captured surface.
     pub source_is_window: bool,

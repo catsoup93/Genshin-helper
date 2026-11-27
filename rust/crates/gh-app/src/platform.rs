@@ -6,6 +6,8 @@
 use gh_core::platform::{CaptureBackend, HotkeyBackend, HotkeySuppressFn, WindowQuery};
 #[cfg(target_os = "linux")]
 use gh_core::platform::GameDisplayInfo;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[cfg(windows)]
@@ -24,6 +26,8 @@ pub fn capture_and_window_query() -> (Arc<dyn CaptureBackend>, Arc<dyn WindowQue
     let capture = Arc::new(crate::screencast::PipeWireCapture::start());
     let query = Arc::new(LinuxWindowQuery {
         capture: Arc::clone(&capture),
+        geometry: crate::hypr_geometry::GeometryCache::start(),
+        last_delivering: AtomicBool::new(false),
     });
     (capture, query)
 }
@@ -68,6 +72,8 @@ const STREAM_WINDOW_ID: gh_core::platform::WindowId = 1;
 #[cfg(target_os = "linux")]
 struct LinuxWindowQuery {
     capture: Arc<crate::screencast::PipeWireCapture>,
+    geometry: Arc<crate::hypr_geometry::GeometryCache>,
+    last_delivering: AtomicBool,
 }
 
 #[cfg(target_os = "linux")]
@@ -97,7 +103,15 @@ impl WindowQuery for LinuxWindowQuery {
         _titles: &[&str],
         _include_minimized: bool,
     ) -> Option<gh_core::platform::WindowInfo> {
-        stream_window_info(self.capture.is_delivering(), self.capture.stream_rect())
+        let delivering = self.capture.is_delivering();
+        if self
+            .last_delivering
+            .swap(delivering, Ordering::AcqRel)
+            != delivering
+        {
+            self.geometry.force_refresh();
+        }
+        stream_window_info(delivering, self.capture.stream_rect())
     }
 
     fn is_window_foreground(&self, _window: gh_core::platform::WindowId) -> bool {
@@ -128,6 +142,11 @@ impl WindowQuery for LinuxWindowQuery {
         }
         let rect = self.capture.stream_rect()?;
         let source_is_window = self.capture.source_is_window();
+        let geometry = self.geometry.latest();
+        let (monitor_rect, window_rect_logical) = match geometry {
+            Some(geometry) => (Some(geometry.monitor_rect), Some(geometry.window_rect)),
+            None => (self.capture.monitor_rect(), None),
+        };
         Some(GameDisplayInfo {
             game_rect: if source_is_window {
                 gh_core::frame::RectI32 {
@@ -139,7 +158,8 @@ impl WindowQuery for LinuxWindowQuery {
             } else {
                 rect
             },
-            monitor_rect: self.capture.monitor_rect(),
+            monitor_rect,
+            window_rect_logical,
             source_is_window,
         })
     }

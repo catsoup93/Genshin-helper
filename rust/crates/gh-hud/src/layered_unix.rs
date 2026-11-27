@@ -13,7 +13,7 @@ use gh_core::frame::RectI32;
 use gh_core::platform::{
     GameDisplayInfo, OverlayBackend, OverlayConfig, OverlayHandler,
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -37,6 +37,7 @@ pub const HTBOTTOMRIGHT: u32 = 17;
 pub const HTCAPTION: u32 = 2;
 
 static GAME_DISPLAY: OnceLock<Mutex<Option<GameDisplayInfo>>> = OnceLock::new();
+static GAME_DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(1);
 static OVERLAY_UNAVAILABLE_WARNED: std::sync::Once = std::sync::Once::new();
 
@@ -58,7 +59,10 @@ pub fn set_game_display_info(info: Option<GameDisplayInfo>) {
     let mut guard = game_display_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *guard = info;
+    if *guard != info {
+        *guard = info;
+        GAME_DISPLAY_GENERATION.fetch_add(1, Ordering::Release);
+    }
 }
 
 pub(crate) fn current_game_display_info() -> Option<GameDisplayInfo> {
@@ -66,6 +70,10 @@ pub(crate) fn current_game_display_info() -> Option<GameDisplayInfo> {
         .lock()
         .ok()
         .and_then(|guard| *guard)
+}
+
+pub(crate) fn game_display_generation() -> u64 {
+    GAME_DISPLAY_GENERATION.load(Ordering::Acquire)
 }
 
 /// Game-window size used by the toast/nav renderers on Unix.

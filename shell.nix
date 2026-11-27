@@ -12,6 +12,8 @@ pkgs.mkShell {
     cargo-xwin
     ffmpeg
     llvm
+    fontconfig
+    dejavu_fonts
   ];
   buildInputs = with pkgs; [
     pipewire

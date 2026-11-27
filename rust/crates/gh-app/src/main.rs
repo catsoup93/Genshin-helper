@@ -12,6 +12,8 @@ pub mod evdev_hotkeys;
 pub mod file_capture;
 #[cfg(target_os = "linux")]
 pub mod global_shortcuts;
+#[cfg(target_os = "linux")]
+mod hypr_geometry;
 pub mod log_buffer;
 pub mod minimap_recorder;
 pub mod mmap_guide;

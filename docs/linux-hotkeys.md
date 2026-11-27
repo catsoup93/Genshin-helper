@@ -132,6 +132,25 @@ The HUD/toast overlay uses `wlr-layer-shell` on `Layer::Overlay` with namespace
 Placement is relative to the game window's monitor from the Linux
 `WindowQuery` geometry, with the game window's origin as zero offset
 (fullscreen). `GH_OVERLAY_OUTPUT=<output-name>` overrides the target output.
+
+### Window geometry on Hyprland
+
+When `HYPRLAND_INSTANCE_SIGNATURE` is set, a passive background poller reads
+only `hyprctl -j clients` and `hyprctl -j monitors`. It never sends dispatch,
+keyword, focus, or input commands. Polling is about once per second and is
+forced immediately on window attach/loss. The query returns:
+
+- the game window position/size (logical compositor coordinates),
+- its monitor position/size, with the monitor scale applied.
+
+Moving or resizing the game window updates the overlay origin on the next
+low-rate refresh (and the overlay repositions its latest frame). Fullscreen
+windows use the monitor rectangle directly, i.e. zero offset.
+
+On niri, sway, or other compositors without this Hyprland query, the app falls
+back to the capture stream/output-origin model. Use
+`GH_OVERLAY_OUTPUT=<output-name>` when the game is not on the first output.
+
 The toast debug action is:
 
 ```bash

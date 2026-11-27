@@ -255,6 +255,7 @@ impl WindowQuery for FileWindowQuery {
                 height: self.height as i32,
             },
             monitor_rect: None,
+            window_rect_logical: None,
             source_is_window: true,
         })
     }

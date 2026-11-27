@@ -42,7 +42,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const FLUSH_TIMER_ID: usize = usize::MAX - 1;
+const PLACEMENT_TIMER_ID: usize = usize::MAX - 2;
 const FLUSH_RETRY_MS: u32 = 8;
+const PLACEMENT_CHECK_MS: u32 = 250;
 const MAX_BUFFERS: usize = 3;
 
 pub(super) fn run_wayland(
@@ -94,6 +96,7 @@ pub(super) fn run_wayland(
         pointer_pos: (0.0, 0.0),
         drag: None,
         destroyed: false,
+        last_game_generation: super::game_display_generation(),
     };
 
     // Populate output/seat metadata before creating the layer surface so an
@@ -174,6 +177,12 @@ pub(super) fn run_wayland(
         edit_mode: false,
         timers: TimerRegistry::new(loop_handle.clone()),
     };
+    if let Some(surface) = data.surface.as_ref() {
+        surface.timers.set(
+            PLACEMENT_TIMER_ID,
+            Duration::from_millis(u64::from(PLACEMENT_CHECK_MS)),
+        );
+    }
     data.surface = Some(surface);
 
     WaylandSource::new(connection.clone(), event_queue)
@@ -248,6 +257,7 @@ struct OverlayLoop {
     pointer_pos: (f64, f64),
     drag: Option<DragState>,
     destroyed: bool,
+    last_game_generation: u64,
 }
 
 impl OverlayLoop {
@@ -310,6 +320,23 @@ impl OverlayLoop {
     }
 
     fn timer_fired(&mut self, id: usize, generation: u64) {
+        if id == PLACEMENT_TIMER_ID {
+            let game_generation = super::game_display_generation();
+            if game_generation != self.last_game_generation {
+                self.last_game_generation = game_generation;
+                if let Some(surface) = self.surface.as_mut() {
+                    surface.reapply_last_frame();
+                }
+            }
+            if let Some(surface) = self.surface.as_ref() {
+                surface.timers.rearm(
+                    PLACEMENT_TIMER_ID,
+                    Duration::from_millis(u64::from(PLACEMENT_CHECK_MS)),
+                    generation,
+                );
+            }
+            return;
+        }
         if id == FLUSH_TIMER_ID {
             let more = self
                 .surface
@@ -871,6 +898,8 @@ struct Placement {
     scale: f64,
     origin_phys: (i32, i32),
     work_area: (i32, i32, i32, i32),
+    window_dx: i32,
+    window_dy: i32,
 }
 
 struct DragState {
@@ -936,9 +965,13 @@ impl WaylandSurface {
         };
         (
             placement.origin_phys.0
-                + ((placement.logical.x as f64 + local.0) * placement.scale).round() as i32,
+                + (((placement.logical.x - placement.window_dx) as f64 + local.0)
+                    * placement.scale)
+                    .round() as i32,
             placement.origin_phys.1
-                + ((placement.logical.y as f64 + local.1) * placement.scale).round() as i32,
+                + (((placement.logical.y - placement.window_dy) as f64 + local.1)
+                    * placement.scale)
+                    .round() as i32,
         )
     }
 
@@ -956,8 +989,17 @@ impl WaylandSurface {
             return;
         }
         let offset = self.shared.screen_offset();
-        let game_origin = current_game_display_info()
+        let display = current_game_display_info();
+        let game_origin = display
             .map(|display| (display.game_rect.x, display.game_rect.y))
+            .unwrap_or((0, 0));
+        let (window_dx, window_dy) = display
+            .and_then(|display| {
+                display
+                    .monitor_rect
+                    .zip(display.window_rect_logical)
+            })
+            .map(|(monitor, window)| (window.x - monitor.x, window.y - monitor.y))
             .unwrap_or((0, 0));
         let mut physical = RectI32 {
             x: x.saturating_add(offset.0).saturating_sub(game_origin.0),
@@ -973,12 +1015,16 @@ impl WaylandSurface {
             .unwrap_or((width, height));
         let logical_w = ((width as f64) / scale).round().max(1.0) as i32;
         let logical_h = ((height as f64) / scale).round().max(1.0) as i32;
-        let mut local_x = ((physical.x as f64) / scale).round() as i32;
-        let mut local_y = ((physical.y as f64) / scale).round() as i32;
+        let mut local_x =
+            window_dx + ((physical.x as f64) / scale).round() as i32;
+        let mut local_y =
+            window_dy + ((physical.y as f64) / scale).round() as i32;
         local_x = local_x.clamp(0, (out_w - logical_w).max(0));
         local_y = local_y.clamp(0, (out_h - logical_h).max(0));
-        physical.x = (local_x as f64 * scale).round() as i32;
-        physical.y = (local_y as f64 * scale).round() as i32;
+        physical.x =
+            ((local_x - window_dx) as f64 * scale).round() as i32;
+        physical.y =
+            ((local_y - window_dy) as f64 * scale).round() as i32;
 
         if keep_position
             && let Some(previous) = self.placement.as_ref()
@@ -1028,6 +1074,8 @@ impl WaylandSurface {
             scale,
             origin_phys,
             work_area,
+            window_dx,
+            window_dy,
         });
     }
 
