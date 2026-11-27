@@ -38,7 +38,7 @@ use smithay_client_toolkit::shm::ShmHandler;
 use smithay_client_toolkit::shm::slot::{Buffer as ShmBuffer, SlotPool};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 const FLUSH_TIMER_ID: usize = usize::MAX - 1;
@@ -46,6 +46,7 @@ const PLACEMENT_TIMER_ID: usize = usize::MAX - 2;
 const FLUSH_RETRY_MS: u32 = 8;
 const PLACEMENT_CHECK_MS: u32 = 250;
 const MAX_BUFFERS: usize = 3;
+static CANVAS_SIZE_WARNING: Once = Once::new();
 
 pub(super) fn run_wayland(
     config: LayeredWindowConfig,
@@ -893,6 +894,12 @@ struct FramePayload {
     keep_position: bool,
 }
 
+enum PresentOutcome {
+    Presented,
+    Retry,
+    Skipped,
+}
+
 struct Placement {
     physical: RectI32,
     logical: RectI32,
@@ -1133,8 +1140,8 @@ impl WaylandSurface {
             return false;
         };
         match self.present_payload(&payload) {
-            Ok(true) => false,
-            Ok(false) => {
+            Ok(PresentOutcome::Presented | PresentOutcome::Skipped) => false,
+            Ok(PresentOutcome::Retry) => {
                 self.pending = Some(payload);
                 true
             }
@@ -1145,7 +1152,7 @@ impl WaylandSurface {
         }
     }
 
-    fn present_payload(&mut self, payload: &FramePayload) -> Result<bool, String> {
+    fn present_payload(&mut self, payload: &FramePayload) -> Result<PresentOutcome, String> {
         let Some(geometry) = BufferGeometry::new(payload.width, payload.height) else {
             return Err("empty frame".to_owned());
         };
@@ -1186,23 +1193,27 @@ impl WaylandSurface {
                         wl_shm::Format::Argb8888,
                     )
                     .map_err(|err| format!("shm buffer: {err}"))?;
-                canvas[..argb.len()].copy_from_slice(&argb);
+                if !copy_frame_to_canvas(canvas, &argb, geometry) {
+                    return Ok(PresentOutcome::Skipped);
+                }
                 self.buffers.push(buffer);
                 chosen = Some(self.buffers.len() - 1);
             }
             if let Some(index) = chosen {
                 if self.buffers[index].slot().has_active_buffers() {
-                    return Ok(false);
+                    return Ok(PresentOutcome::Retry);
                 }
                 if let Some(canvas) = self.buffers[index].canvas(pool) {
-                    canvas[..argb.len()].copy_from_slice(&argb);
+                    if !copy_frame_to_canvas(canvas, &argb, geometry) {
+                        return Ok(PresentOutcome::Skipped);
+                    }
                 } else {
-                    return Ok(false);
+                    return Ok(PresentOutcome::Retry);
                 }
             }
         }
         let Some(index) = chosen else {
-            return Ok(false);
+            return Ok(PresentOutcome::Retry);
         };
 
         self.buffers[index]
@@ -1216,7 +1227,7 @@ impl WaylandSurface {
         self.shared
             .set_surface_size((payload.width, payload.height));
         self.last_frame = Some(payload.clone());
-        Ok(true)
+        Ok(PresentOutcome::Presented)
     }
 
     fn reapply_last_frame(&mut self) {
@@ -1448,6 +1459,24 @@ impl WaylandSurface {
         }
         Ok(())
     }
+}
+
+fn copy_frame_to_canvas(canvas: &mut [u8], argb: &[u8], geometry: BufferGeometry) -> bool {
+    let Some(dst) = canvas.get_mut(..argb.len()) else {
+        CANVAS_SIZE_WARNING.call_once(|| {
+            tracing::warn!(
+                target: "gh_hud::overlay",
+                canvas_bytes = canvas.len(),
+                frame_bytes = argb.len(),
+                width = geometry.width,
+                height = geometry.height,
+                "[Overlay] shm canvas size mismatch; skipping frame"
+            );
+        });
+        return false;
+    };
+    dst.copy_from_slice(argb);
+    true
 }
 
 fn to_argb8888(rgba: &[u8], premultiplied: bool, global_alpha: u8) -> Vec<u8> {
