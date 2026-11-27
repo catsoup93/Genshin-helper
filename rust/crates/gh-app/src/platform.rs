@@ -13,19 +13,27 @@ pub fn capture_backend() -> Arc<dyn CaptureBackend> {
     ))
 }
 
-#[cfg(unix)]
-pub fn capture_backend() -> Arc<dyn CaptureBackend> {
-    Arc::new(UnixCaptureBackend)
+#[cfg(target_os = "linux")]
+pub fn capture_and_window_query() -> (Arc<dyn CaptureBackend>, Arc<dyn WindowQuery>) {
+    tracing::info!(
+        target: "gh_app::capture",
+        "[Capture] Linux backend: xdg-desktop-portal ScreenCast + PipeWire"
+    );
+    let capture = Arc::new(crate::screencast::PipeWireCapture::start());
+    let query = Arc::new(LinuxWindowQuery {
+        capture: Arc::clone(&capture),
+    });
+    (capture, query)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn capture_and_window_query() -> (Arc<dyn CaptureBackend>, Arc<dyn WindowQuery>) {
+    (Arc::new(UnixCaptureBackend), Arc::new(UnixWindowQuery))
 }
 
 #[cfg(windows)]
 pub fn window_query_backend() -> Arc<dyn WindowQuery> {
     Arc::new(gh_win32::capture::WindowFinder)
-}
-
-#[cfg(unix)]
-pub fn window_query_backend() -> Arc<dyn WindowQuery> {
-    Arc::new(UnixWindowQuery)
 }
 
 #[cfg(windows)]
@@ -47,10 +55,76 @@ pub fn hotkey_backend(
     Arc::new(UnixHotkeyBackend)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+const STREAM_WINDOW_ID: gh_core::platform::WindowId = 1;
+
+/// WindowQuery backed only by the live ScreenCast stream.
+///
+/// The portal is the source of truth: whatever surface the user selected is the
+/// "game window". Its size is the negotiated PipeWire buffer size, so cropping,
+/// 4K scaling, and HiDPI buffers all use the same coordinates the CV expects.
+#[cfg(target_os = "linux")]
+struct LinuxWindowQuery {
+    capture: Arc<crate::screencast::PipeWireCapture>,
+}
+
+#[cfg(target_os = "linux")]
+fn stream_window_info(
+    delivering: bool,
+    rect: Option<gh_core::frame::RectI32>,
+) -> Option<gh_core::platform::WindowInfo> {
+    // Paused, stalled, or closed streams report no window so the tracking
+    // loop parks instead of processing stale pixels.
+    if !delivering {
+        return None;
+    }
+    let rect = rect?;
+    if rect.width < 1 || rect.height < 1 {
+        return None;
+    }
+    Some(gh_core::platform::WindowInfo {
+        id: STREAM_WINDOW_ID,
+        rect,
+    })
+}
+
+#[cfg(target_os = "linux")]
+impl WindowQuery for LinuxWindowQuery {
+    fn find_game_window(
+        &self,
+        _titles: &[&str],
+        _include_minimized: bool,
+    ) -> Option<gh_core::platform::WindowInfo> {
+        stream_window_info(self.capture.is_delivering(), self.capture.stream_rect())
+    }
+
+    fn is_window_foreground(&self, _window: gh_core::platform::WindowId) -> bool {
+        self.capture.is_delivering()
+    }
+
+    fn is_game_visible_unfocused(
+        &self,
+        _window: gh_core::platform::WindowId,
+        _game_rect: gh_core::frame::RectI32,
+        _hud_windows: &[gh_core::platform::WindowId],
+        _allow_partial: bool,
+    ) -> bool {
+        false
+    }
+
+    fn cursor_screen_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    fn monitor_count(&self) -> usize {
+        1
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 struct UnixCaptureBackend;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 impl CaptureBackend for UnixCaptureBackend {
     fn capture_region(
         &self,
@@ -75,10 +149,10 @@ impl CaptureBackend for UnixCaptureBackend {
     fn close(&self) {}
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 struct UnixWindowQuery;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 impl WindowQuery for UnixWindowQuery {
     fn find_game_window(
         &self,
@@ -107,7 +181,7 @@ impl WindowQuery for UnixWindowQuery {
     }
 
     fn monitor_count(&self) -> usize {
-        0
+        1
     }
 }
 
@@ -564,5 +638,46 @@ impl gh_core::traits::ConflictAdvisor for HotkeyConflictAdvisor {
         Err(gh_core::CoreError::Unimplemented(
             "external hotkey restore is unavailable on Linux",
         ))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gh_core::frame::RectI32;
+
+    #[test]
+    fn stream_query_requires_delivery_and_size() {
+        let rect = RectI32 {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        assert!(stream_window_info(false, Some(rect)).is_none());
+        assert!(stream_window_info(true, None).is_none());
+        assert!(
+            stream_window_info(
+                true,
+                Some(RectI32 {
+                    width: 0,
+                    ..rect
+                })
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn stream_query_uses_negotiated_size_and_origin() {
+        let info = stream_window_info(
+            true,
+            Some(RectI32 { x: 1920, y: 0, width: 3840, height: 2160 }),
+        )
+        .expect("stream window");
+        assert_eq!(info.id, STREAM_WINDOW_ID);
+        assert_eq!(info.rect.width, 3840);
+        assert_eq!(info.rect.height, 2160);
+        assert_eq!(info.rect.x, 1920);
     }
 }

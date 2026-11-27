@@ -9,8 +9,6 @@
 //! Capture is passive: the game process is not touched, and the portal only
 //! observes the selected surface.
 
-#![allow(dead_code)] // The Linux factory wires this module in the next step.
-
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::platform::{CaptureBackend, WindowCaptureOutcome, WindowId};
 use pipewire as pw;
@@ -22,10 +20,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TOKEN_FILE: &str = "portal_screencast_token";
 const BPP: usize = 4;
+/// A producer that stops sending frames is treated as stalled rather than
+/// serving the last frame forever. Screen casts normally send at the negotiated
+/// framerate, so this only trips on a broken/paused producer.
+const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Live PipeWire capture backend with a portal-owned session.
 pub struct PipeWireCapture {
@@ -73,35 +75,36 @@ impl PipeWireCapture {
         }
     }
 
-    /// Sets the screen-space origin of the captured window/monitor.
-    ///
-    /// WindowQuery uses this when it can determine where the portal surface
-    /// sits on the desktop. Until then portal WINDOW frames are treated as
-    /// window-relative and MONITOR frames use the stream position.
-    pub fn set_window_origin(&self, x: i32, y: i32) {
-        self.shared.set_origin(x, y);
-    }
-
     /// True while the portal session is open and has not errored out.
     pub fn session_open(&self) -> bool {
         self.shared.session_open()
     }
 
-    /// Current stream size once PipeWire has negotiated a format.
-    pub fn stream_size(&self) -> Option<(u32, u32)> {
-        self.shared.stream_size()
+    /// True while the stream is actively delivering fresh frames.
+    ///
+    /// False while the portal is still warming up, while PipeWire reports a
+    /// paused/error/connecting stream, after the portal session closes, and
+    /// when no buffer has arrived for [`STALL_TIMEOUT`].
+    pub fn is_delivering(&self) -> bool {
+        self.shared.is_delivering()
     }
 
     /// Current stream rectangle, if a size is known.
+    ///
+    /// A WINDOW stream starts at `(0, 0)` because its frames are client-area
+    /// relative. A MONITOR stream uses the portal's compositor position so
+    /// `capture_region` screen coordinates line up with the monitor origin.
     pub fn stream_rect(&self) -> Option<RectI32> {
-        self.shared
-            .stream_size()
-            .map(|(width, height)| RectI32 {
-                x: 0,
-                y: 0,
-                width: width as i32,
-                height: height as i32,
-            })
+        let guard = self.shared.meta.lock().ok()?;
+        let meta = guard
+            .as_ref()
+            .filter(|meta| meta.width > 0 && meta.height > 0)?;
+        Some(RectI32 {
+            x: meta.origin_x,
+            y: meta.origin_y,
+            width: meta.width as i32,
+            height: meta.height as i32,
+        })
     }
 
     fn capture(&self, left: i32, top: i32, width: i32, height: i32, bgra: bool) -> Option<FrameBuf> {
@@ -183,9 +186,11 @@ struct CaptureState {
     latest: Mutex<Option<Arc<FrameBuf>>>,
     meta: Mutex<Option<StreamMeta>>,
     status: Mutex<String>,
+    last_frame: Mutex<Option<Instant>>,
     open: AtomicBool,
     closed: AtomicBool,
     terminal: AtomicBool,
+    streaming: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -203,14 +208,38 @@ impl CaptureState {
             latest: Mutex::new(None),
             meta: Mutex::new(None),
             status: Mutex::new("portal(connecting)".to_owned()),
+            last_frame: Mutex::new(None),
             open: AtomicBool::new(true),
             closed: AtomicBool::new(false),
             terminal: AtomicBool::new(false),
+            streaming: AtomicBool::new(false),
         }
     }
 
     fn session_open(&self) -> bool {
         self.open.load(Ordering::Acquire) && !self.closed.load(Ordering::Acquire)
+    }
+
+    fn is_delivering(&self) -> bool {
+        if !self.session_open() || !self.streaming.load(Ordering::Acquire) {
+            return false;
+        }
+        let last = self.last_frame.lock().ok().and_then(|guard| *guard);
+        last.is_some_and(|at| at.elapsed() <= STALL_TIMEOUT)
+    }
+
+    fn set_streaming(&self, streaming: bool) {
+        self.streaming.store(streaming, Ordering::Release);
+    }
+
+    fn source_label(&self) -> &'static str {
+        let window = self
+            .meta
+            .lock()
+            .ok()
+            .and_then(|meta| meta.as_ref().map(|meta| meta.window))
+            .unwrap_or(false);
+        if window { "window" } else { "monitor" }
     }
 
     fn status(&self) -> String {
@@ -253,27 +282,14 @@ impl CaptureState {
         }
     }
 
-    fn set_origin(&self, x: i32, y: i32) {
-        if let Ok(mut guard) = self.meta.lock()
-            && let Some(meta) = guard.as_mut()
-        {
-            meta.origin_x = x;
-            meta.origin_y = y;
-        }
-    }
-
-    fn stream_size(&self) -> Option<(u32, u32)> {
-        let guard = self.meta.lock().ok()?;
-        guard
-            .as_ref()
-            .filter(|meta| meta.width > 0 && meta.height > 0)
-            .map(|meta| (meta.width, meta.height))
-    }
-
     fn publish(&self, frame: FrameBuf) {
         match self.latest.lock() {
             Ok(mut guard) => *guard = Some(Arc::new(frame)),
             Err(poisoned) => *poisoned.into_inner() = Some(Arc::new(frame)),
+        }
+        match self.last_frame.lock() {
+            Ok(mut guard) => *guard = Some(Instant::now()),
+            Err(poisoned) => *poisoned.into_inner() = Some(Instant::now()),
         }
     }
 
@@ -288,6 +304,7 @@ impl CaptureState {
         self.terminal.store(true, Ordering::Release);
         self.closed.store(true, Ordering::Release);
         self.open.store(false, Ordering::Release);
+        self.streaming.store(false, Ordering::Release);
         self.clear_frame();
         self.write_status(format!("portal(closed: {})", reason.into()));
     }
@@ -295,6 +312,7 @@ impl CaptureState {
     fn fail(&self, reason: impl Into<String>) {
         self.terminal.store(true, Ordering::Release);
         self.open.store(false, Ordering::Release);
+        self.streaming.store(false, Ordering::Release);
         self.clear_frame();
         self.write_status(format!("portal(error: {})", reason.into()));
     }
@@ -415,6 +433,25 @@ fn portal_thread(
     };
 
     shared.set_meta(handoff.meta);
+    if handoff.meta.width > 0 && handoff.meta.height > 0 {
+        tracing::info!(
+            target: "gh_app::capture",
+            source = %handoff.source_label,
+            width = handoff.meta.width,
+            height = handoff.meta.height,
+            "[Capture] ScreenCast source: {} {}x{}",
+            handoff.source_label,
+            handoff.meta.width,
+            handoff.meta.height
+        );
+    } else {
+        tracing::info!(
+            target: "gh_app::capture",
+            source = %handoff.source_label,
+            "[Capture] ScreenCast source: {} (size pending)",
+            handoff.source_label
+        );
+    }
     shared.set_status(format!(
         "portal({} {}x{})",
         handoff.source_label, handoff.meta.width, handoff.meta.height
@@ -623,25 +660,32 @@ fn run_pipewire(
             use pw::stream::StreamState;
             match new {
                 StreamState::Streaming => {
+                    user_data.shared.set_streaming(true);
                     if user_data.width > 0 && user_data.height > 0 {
                         user_data.shared.set_status(format!(
-                            "pipewire(streaming {}x{} format={})",
+                            "pipewire(streaming {} {}x{} {})",
+                            user_data.shared.source_label(),
                             user_data.width,
                             user_data.height,
-                            user_data.format.format().as_raw()
+                            format_name(user_data.format.format())
                         ));
                     }
                 }
                 StreamState::Paused => {
                     // A paused stream stops updating the last frame; do not
-                    // serve stale pixels as if they were live.
+                    // serve stale pixels as if they were live or report a
+                    // window to the tracking loop.
+                    user_data.shared.set_streaming(false);
                     user_data.shared.clear_frame();
                     user_data.shared.set_status("pipewire(paused)".to_owned());
                 }
                 StreamState::Error(err) => {
+                    user_data.shared.set_streaming(false);
                     user_data.shared.fail(format!("stream error: {err}"));
                 }
-                StreamState::Unconnected | StreamState::Connecting => {}
+                StreamState::Unconnected | StreamState::Connecting => {
+                    user_data.shared.set_streaming(false);
+                }
             }
         })
         .param_changed(|_stream, user_data, id, param| {
@@ -668,31 +712,51 @@ fn run_pipewire(
 
             // Keep the portal's origin for MONITOR streams; a WINDOW stream
             // starts at the client-area origin.
-            let origin = user_data
+            let (origin, window) = user_data
                 .shared
                 .meta
                 .lock()
                 .ok()
-                .and_then(|meta| meta.as_ref().map(|m| (m.origin_x, m.origin_y)))
-                .unwrap_or((0, 0));
+                .and_then(|meta| {
+                    meta.as_ref()
+                        .map(|meta| ((meta.origin_x, meta.origin_y), meta.window))
+                })
+                .unwrap_or(((0, 0), false));
             user_data.shared.set_meta(StreamMeta {
                 width,
                 height,
                 origin_x: origin.0,
                 origin_y: origin.1,
-                window: {
-                    let guard = user_data.shared.meta.lock();
-                    guard
-                        .ok()
-                        .and_then(|meta| meta.as_ref().map(|m| m.window))
-                        .unwrap_or(false)
-                },
+                window,
             });
-            user_data.shared.set_status(format!(
-                "pipewire(format {}x{} format={})",
+
+            let source = if window { "window" } else { "monitor" };
+            let format = format_name(user_data.format.format());
+            tracing::info!(
+                target: "gh_app::capture",
+                source,
                 width,
                 height,
-                user_data.format.format().as_raw()
+                format,
+                "[Capture] PipeWire stream: {} {}x{} {}",
+                source,
+                width,
+                height,
+                format
+            );
+            if u64::from(width) * 9 != u64::from(height) * 16 {
+                tracing::warn!(
+                    target: "gh_app::capture",
+                    width,
+                    height,
+                    "[Capture] stream aspect is not 16:9 ({}x{}); UI scaling uses height/1080 and overlays may clip",
+                    width,
+                    height
+                );
+            }
+            user_data.shared.set_status(format!(
+                "pipewire({} {}x{} {})",
+                source, width, height, format
             ));
         })
         .process(|stream, user_data| {
@@ -820,6 +884,20 @@ impl PwUserData {
     }
 }
 
+fn format_name(format: VideoFormat) -> &'static str {
+    if format == VideoFormat::BGRx {
+        "BGRx"
+    } else if format == VideoFormat::BGRA {
+        "BGRA"
+    } else if format == VideoFormat::RGBx {
+        "RGBx"
+    } else if format == VideoFormat::RGBA {
+        "RGBA"
+    } else {
+        "unsupported"
+    }
+}
+
 /// Converts one negotiated PipeWire buffer to packed BGR8.
 ///
 /// Handles `BGRx`/`BGRA`/`RGBx`/`RGBA`, chunk offsets, stride padding, zero
@@ -891,7 +969,9 @@ fn token_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("GH_PORTAL_TOKEN_FILE") {
         return Some(PathBuf::from(path));
     }
-    Some(gh_core::paths::resolve_paths().config_dir().join(TOKEN_FILE))
+    // Runtime state, not source/config: keep it out of the repo even when the
+    // dev-mode config lives in the checkout root.
+    Some(gh_core::paths::resolve_paths().cache_dir.join(TOKEN_FILE))
 }
 
 fn load_restore_token() -> Option<String> {
@@ -1032,10 +1112,12 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut ready = None;
         while Instant::now() < deadline {
-            if let Some((width, height)) = capture.stream_size()
-                && capture.capture_region(0, 0, 1, 1).is_some()
+            if let Some(rect) = capture.stream_rect()
+                && capture
+                    .capture_region(rect.x, rect.y, 1, 1)
+                    .is_some()
             {
-                ready = Some((width, height));
+                ready = Some(rect);
                 break;
             }
             if !capture.session_open() {
@@ -1043,17 +1125,24 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let Some((width, height)) = ready else {
+        let Some(rect) = ready else {
             let status = capture.window_capture_status();
             capture.close();
             panic!("no portal frame within 60s (status: {status})");
         };
-        println!("portal stream: {width}x{height} ({})", capture.window_capture_status());
+        println!(
+            "portal stream: {}x{} at ({}, {}) ({})",
+            rect.width,
+            rect.height,
+            rect.x,
+            rect.y,
+            capture.window_capture_status()
+        );
 
-        let w = width.min(64) as i32;
-        let h = height.min(64) as i32;
+        let w = rect.width.min(64);
+        let h = rect.height.min(64);
         let frame = capture
-            .capture_region(0, 0, w, h)
+            .capture_region(rect.x, rect.y, w, h)
             .expect("crop from latest portal frame");
         assert_eq!(frame.width, w as u32);
         assert_eq!(frame.height, h as u32);

@@ -273,10 +273,7 @@ async fn main() {
                 std::process::exit(1);
             }
         },
-        None => (
-            crate::platform::capture_backend(),
-            crate::platform::window_query_backend(),
-        ),
+        None => crate::platform::capture_and_window_query(),
     };
     #[cfg(windows)]
     let capturer = crate::platform::capture_backend();
