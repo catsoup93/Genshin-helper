@@ -13,6 +13,7 @@ pub mod multimap;
 pub mod nav_controller;
 pub mod npz;
 pub mod paths;
+pub mod platform;
 pub mod protocol;
 pub mod route_doc;
 pub mod traits;
