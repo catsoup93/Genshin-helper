@@ -168,6 +168,7 @@ pub(super) fn run_wayland(
         fractional_scale: None,
         placement: None,
         pool: None,
+        pool_geometry: None,
         buffers: Vec::new(),
         last_frame: None,
         pending: None,
@@ -902,6 +903,34 @@ struct Placement {
     window_dy: i32,
 }
 
+/// Pixel geometry for one frame and its shm buffer. The stride and byte length
+/// are always derived from the same width/height pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BufferGeometry {
+    width: i32,
+    height: i32,
+    stride: i32,
+    byte_len: usize,
+}
+
+impl BufferGeometry {
+    fn new(width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let stride = width.checked_mul(4)?;
+        let byte_len = usize::try_from(stride)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?;
+        Some(Self {
+            width,
+            height,
+            stride,
+            byte_len,
+        })
+    }
+}
+
 struct DragState {
     hit: u32,
     start_cursor: (i32, i32),
@@ -925,6 +954,7 @@ struct WaylandSurface {
     fractional_scale: Option<f64>,
     placement: Option<Placement>,
     pool: Option<SlotPool>,
+    pool_geometry: Option<BufferGeometry>,
     buffers: Vec<ShmBuffer>,
     last_frame: Option<FramePayload>,
     pending: Option<FramePayload>,
@@ -1079,24 +1109,17 @@ impl WaylandSurface {
         });
     }
 
-    fn ensure_pool(&mut self, width: i32, height: i32) -> Result<(), String> {
-        if self.pool.is_some()
-            && self
-                .placement
-                .as_ref()
-                .is_some_and(|placement| {
-                    placement.physical.width == width && placement.physical.height == height
-                })
-        {
+    fn ensure_pool(&mut self, geometry: BufferGeometry) -> Result<(), String> {
+        // Pool capacity must follow the frame's own geometry. Placement can be
+        // changed by drag/resize (and keep_position can reuse an older physical
+        // rect), so it is not a valid proxy for buffer size.
+        if self.pool.is_some() && self.pool_geometry == Some(geometry) {
             return Ok(());
         }
-        let size = (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(4)
-            .max(4);
-        let pool = SlotPool::new(size, &self.shm)
+        let pool = SlotPool::new(geometry.byte_len.max(4), &self.shm)
             .map_err(|err| format!("shm pool: {err}"))?;
         self.pool = Some(pool);
+        self.pool_geometry = Some(geometry);
         self.buffers.clear();
         self.shared.realloc_count.fetch_add(1, Ordering::AcqRel);
         Ok(())
@@ -1123,9 +1146,9 @@ impl WaylandSurface {
     }
 
     fn present_payload(&mut self, payload: &FramePayload) -> Result<bool, String> {
-        if payload.width <= 0 || payload.height <= 0 {
+        let Some(geometry) = BufferGeometry::new(payload.width, payload.height) else {
             return Err("empty frame".to_owned());
-        }
+        };
         self.place_frame(
             payload.x,
             payload.y,
@@ -1133,19 +1156,18 @@ impl WaylandSurface {
             payload.height,
             payload.keep_position,
         );
-        self.ensure_pool(payload.width, payload.height)?;
-
-        let width = payload.width as usize;
-        let height = payload.height as usize;
-        if payload.rgba.len() != width * height * 4 {
+        if payload.rgba.len() != geometry.byte_len {
             return Err("RGBA length does not match frame size".to_owned());
         }
+        self.ensure_pool(geometry)?;
         let argb = to_argb8888(
             &payload.rgba,
             payload.premultiplied,
             payload.global_alpha,
         );
-        let stride = payload.width * 4;
+        if argb.len() != geometry.byte_len {
+            return Err("converted frame length does not match frame size".to_owned());
+        }
 
         let mut chosen = None;
         if let Some(pool) = self.pool.as_mut() {
@@ -1158,9 +1180,9 @@ impl WaylandSurface {
             if chosen.is_none() && self.buffers.len() < MAX_BUFFERS {
                 let (buffer, canvas) = pool
                     .create_buffer(
-                        payload.width,
-                        payload.height,
-                        stride,
+                        geometry.width,
+                        geometry.height,
+                        geometry.stride,
                         wl_shm::Format::Argb8888,
                     )
                     .map_err(|err| format!("shm buffer: {err}"))?;
@@ -1220,6 +1242,7 @@ impl WaylandSurface {
     fn hide_and_release_surface(&mut self) {
         self.hide();
         self.pool = None;
+        self.pool_geometry = None;
         self.buffers.clear();
         self.pending = None;
         self.last_frame = None;
@@ -1252,6 +1275,7 @@ impl WaylandSurface {
 
     fn destroy(&mut self) {
         self.pool = None;
+        self.pool_geometry = None;
         self.buffers.clear();
         if let Some(fractional) = self.fractional.take() {
             fractional.destroy();
