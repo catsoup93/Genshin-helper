@@ -1,0 +1,13 @@
+# The portal's host-app registration requires this file's basename to match
+# the portal app ID and Exec to resolve to the real GenshinHelper binary.
+# Edit Exec= to the absolute path if GenshinHelper is not in PATH.
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Genshin Helper
+Comment=Passive Genshin Impact minimap tracking and HoYoLAB map sync
+Exec=GenshinHelper
+Icon=io.github.tuanminh26596.GenshinHelper
+Terminal=false
+Categories=Utility;
+StartupNotify=false

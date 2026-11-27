@@ -8,6 +8,8 @@ pub mod config_watcher;
 pub mod diagnostics;
 #[cfg(unix)]
 pub mod file_capture;
+#[cfg(target_os = "linux")]
+pub mod global_shortcuts;
 pub mod log_buffer;
 pub mod minimap_recorder;
 pub mod mmap_guide;
@@ -675,6 +677,8 @@ async fn main() {
         );
     }
     hotkey_mgr.start();
+    #[cfg(target_os = "linux")]
+    crate::global_shortcuts::spawn(Arc::clone(&hotkey_mgr), stop_tx.subscribe());
     state.refresh_nav_hud_labels();
 
     // Optional MinimapRecorder (--record-minimap)

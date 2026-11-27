@@ -28,8 +28,77 @@ GenshinHelper --config /path/to/config.json ctl sync
 - `GenshinHelper ctl --list` prints the canonical action names.
 - `GenshinHelper ctl` with no action also prints the list.
 
-The portal GlobalShortcuts layer is optional and will call the same registered
-callbacks. If it is unavailable, the CLI path above remains the source of truth.
+## App-owned shortcuts (GlobalShortcuts portal)
+
+At startup the app tries `org.freedesktop.portal.GlobalShortcuts` through
+`ashpd` and registers all 11 actions with their in-app defaults as
+`preferred_trigger`. Portal activations call the same
+`HotkeyBackend::trigger()` callbacks as the CLI path, so both routes execute
+identical action code.
+
+- App ID: `io.github.tuanminh26596.GenshinHelper`
+- Override: `GH_PORTAL_APP_ID`
+
+The portal requires the app ID to match a `.desktop` basename and `Exec` to
+resolve to the real binary. The app handles that automatically: if
+`$XDG_DATA_HOME/applications/<app-id>.desktop` is missing, it writes a managed
+entry with the current executable's absolute path; if the entry carries
+`X-GenshinHelper-Managed=true` and the binary moved, it updates it. Existing
+user/package desktop entries are never overwritten.
+
+A template is also provided at
+`linux/io.github.tuanminh26596.GenshinHelper.desktop` for packaging or manual
+installs:
+
+```bash
+mkdir -p ~/.local/share/applications
+cp linux/io.github.tuanminh26596.GenshinHelper.desktop ~/.local/share/applications/
+# Edit Exec= to the absolute path if GenshinHelper is not in PATH.
+```
+
+If the portal still says `App info not found`, the desktop file is missing, its
+basename does not match the app ID, or `Exec` does not resolve. Restart
+`xdg-desktop-portal` (or log out/in) if a running portal keeps reporting it
+missing.
+
+If the portal, host-app registration, session, or bind request fails, the app
+logs one warning and keeps the CLI path below. It does not retry or loop.
+
+### Which path works where
+
+| Compositor / desktop | Portal behavior | What to do |
+| --- | --- | --- |
+| KDE Plasma | `xdg-desktop-portal-kde` implements GlobalShortcuts and offers the preferred defaults. | Confirm/adjust in **System Settings → Shortcuts**; no config file needed. |
+| Hyprland (XDPH) | Registers actions but ignores `preferred_trigger` and does not bind keys itself. | Run `hyprctl globalshortcuts`, then add a `global` bind for each action. |
+| niri | No GlobalShortcuts backend in the common portal stack. | Use the CLI binds below. |
+| sway / wlroots | Usually no GlobalShortcuts backend (XDPH only if installed/selected). | Use the CLI binds below. |
+| GNOME | Depends on the installed `xdg-desktop-portal` backend; if GlobalShortcuts is absent the app falls back. | Use the desktop shortcut UI if present, otherwise CLI binds. |
+
+For Hyprland the bind target is `<app-id>:<action>`, for example
+`io.github.tuanminh26596.GenshinHelper:sync`. The app logs the app ID and all
+action IDs at startup.
+
+Hyprland 0.56+ Lua config:
+
+```lua
+hl.bind("ALT + F11", hl.dsp.global("io.github.tuanminh26596.GenshinHelper:sync", true))
+```
+
+Classic Hyprland config:
+
+```conf
+bind = ALT, F11, global, io.github.tuanminh26596.GenshinHelper:sync
+```
+
+Use a press bind (not a release bind) so the portal receives `Activated`; the
+explicit `true` in the Lua example forces an activate event. Repeat for every
+action ID logged by the app or listed by `hyprctl globalshortcuts`.
+
+To test one action without editing the config:
+
+```bash
+hyprctl eval 'hl.dispatch(hl.dsp.global("io.github.tuanminh26596.GenshinHelper:radar_toggle", true))'
+```
 
 ## Actions
 
@@ -47,8 +116,9 @@ callbacks. If it is unavailable, the CLI path above remains the source of truth.
 | `nav_unlock` | `Alt + F6` | Cancel the current target lock. |
 | `radar_toggle` | ``Alt + ` `` | Toggle the Live Radar. |
 
-The defaults above are only labels inside the app on Linux; the actual key
-bindings live in your compositor config.
+These defaults are used as the portal's `preferred_trigger` where the desktop
+supports it. On compositors that do not manage portal binds, the CLI binds below
+are the fallback. The labels are also used inside the app's HUD text.
 
 ## Hyprland
 
