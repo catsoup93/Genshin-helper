@@ -1,4 +1,4 @@
-//! Standalone minimal Chrome/Edge Native Messaging Host (`com.genshinhelper.host`).
+//! Standalone Chrome/Edge/Firefox Native Messaging Host (`com.genshinhelper.host`).
 //! Console subsystem is REQUIRED for 4-byte little-endian stdio framing (`src/native_host.py`).
 
 use gh_core::protocol::{MAX_NATIVE_MESSAGE_BYTES, NativeResponse};
@@ -21,6 +21,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
 const SCHTASKS_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(windows)]
+const SERVER_EXE_NAME: &str = "GenshinHelper.exe";
+#[cfg(not(windows))]
+const SERVER_EXE_NAME: &str = "GenshinHelper";
 const DEFAULT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -317,10 +321,10 @@ fn launch_desktop_app(env: &HostEnv) -> bool {
     if let Some(ref exe) = env.current_exe
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("GenshinHelper.exe"));
+        candidates.push(dir.join(SERVER_EXE_NAME));
     }
     if let Some(ref cwd) = env.current_dir {
-        candidates.push(cwd.join("GenshinHelper.exe"));
+        candidates.push(cwd.join(SERVER_EXE_NAME));
     }
 
     for exe_path in candidates {

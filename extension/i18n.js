@@ -443,7 +443,8 @@
     chrome.runtime.id &&
     typeof chrome.runtime.getURL === 'function'
   );
-  const isExtensionPage = window.location.protocol === 'chrome-extension:';
+  const isExtensionPage = window.location.protocol === 'chrome-extension:' ||
+    window.location.protocol === 'moz-extension:';
   const isHoyolabMap = window.location.hostname.includes('hoyolab.com') &&
     window.location.pathname.includes('/interactive-map/');
 

@@ -1,5 +1,11 @@
 'use strict';
 
+// Firefox exposes promise-based APIs under `browser`; Chromium MV3 returns
+// promises from `chrome.*` when no callback is supplied. Use the promise-based
+// object for the async/await call sites below so one background file works in
+// both browsers.
+const EXT = (typeof browser !== 'undefined' && browser && browser.tabs) ? browser : chrome;
+
 const API_BASE = 'http://127.0.0.1:8765';
 const ALARM_NAME = 'gh-keepalive-poll';
 const MAP_DEFAULT_URL = 'https://act.hoyolab.com/ys/app/interactive-map/index.html#/map/2';
@@ -664,7 +670,7 @@ function scheduleNextPoll(gen, delayMs) {
 
 async function focusBestMapTab() {
   try {
-    const tabs = await chrome.tabs.query({ url: 'https://act.hoyolab.com/*' });
+    const tabs = await EXT.tabs.query({ url: 'https://act.hoyolab.com/*' });
     if (!Array.isArray(tabs) || tabs.length === 0) return;
 
     const connectedTabIds = new Set();
@@ -694,10 +700,10 @@ async function focusBestMapTab() {
     if (!best || typeof best.id !== 'number') return;
 
     if (!best.active) {
-      await chrome.tabs.update(best.id, { active: true });
+      await EXT.tabs.update(best.id, { active: true });
     }
     if (typeof best.windowId === 'number') {
-      await chrome.windows.update(best.windowId, { focused: true }).catch(() => {});
+      await EXT.windows.update(best.windowId, { focused: true }).catch(() => {});
     }
   } catch (e) {
     // Best-effort tab focus
@@ -954,11 +960,11 @@ function reinjectOpenMapTabs(opts = {}) {
         Promise.all(
           targets.map(async (tab) => {
             try {
-              await chrome.scripting.executeScript({
+              await EXT.scripting.executeScript({
                 target: { tabId: tab.id },
                 files: ['content_bridge.js', 'i18n_bridge.js']
               });
-              await chrome.scripting.executeScript({
+              await EXT.scripting.executeScript({
                 target: { tabId: tab.id },
                 world: 'MAIN',
                 files: ['i18n.js', 'page_main.js']
@@ -1149,7 +1155,7 @@ function captureHoYoLABMapViewport() {
           const applyPrivacyMask = async () => {
             if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return false;
             try {
-              await chrome.scripting.executeScript({
+              await EXT.scripting.executeScript({
                 target: { tabId: chosen.id },
                 func: () => {
                   const old = document.getElementById('gh-diag-privacy-mask');
@@ -1177,7 +1183,7 @@ function captureHoYoLABMapViewport() {
           const removePrivacyMask = async () => {
             if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return;
             try {
-              await chrome.scripting.executeScript({
+              await EXT.scripting.executeScript({
                 target: { tabId: chosen.id },
                 func: () => {
                   const el = document.getElementById('gh-diag-privacy-mask');

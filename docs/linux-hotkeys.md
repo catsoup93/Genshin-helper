@@ -335,6 +335,22 @@ Do not route the same action through more than one path at once:
 
 Each physical press fires once per active path.
 
+## Firefox extension (Linux)
+
+The same `extension/` directory works in Firefox 128+ and Chromium. Firefox
+uses the MV3 event page (`background.scripts`) while Chromium uses the Service
+Worker; both point at `background.js`. The Firefox add-on ID is
+`genshin-helper@tuannm26596.github.io`.
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml -p gh-app -p gh-host
+scripts/register_firefox_native_host_linux.sh
+```
+
+Then open `about:debugging#/runtime/this-firefox`, load `extension/manifest.json`
+as a temporary add-on, and open the HoYoLAB Interactive Map. See
+`extension/README.md` for the full steps.
+
 ## Nix / wrapper note
 
 Compositor `exec`/`spawn` does not necessarily inherit your interactive shell
