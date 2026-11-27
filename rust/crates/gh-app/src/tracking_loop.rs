@@ -105,7 +105,7 @@ struct HudSig {
     image_url: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TickMode {
     MinimapFast,
     Minimap,
@@ -194,6 +194,13 @@ fn run_tick_worker(state: &AppState, p: TickParams) -> TickOutput {
         fast_ok,
         ..
     } = p;
+
+    let debug_dump = debug_frames::begin();
+    if let Some((idx, dir)) = debug_dump.as_ref()
+        && let Some(frame) = state.capturer.capture_region(cl, ct, cw, ch)
+    {
+        debug_frames::write(dir, "frame", *idx, &frame);
+    }
     if fast_ok {
         let fast_rect_opt = {
             let mut tr_guard = state.tracker.lock().unwrap_or_else(|e| e.into_inner());
@@ -211,6 +218,11 @@ fn run_tick_worker(state: &AppState, p: TickParams) -> TickOutput {
                 rx_rect.width,
                 rx_rect.height,
             );
+            if let Some((idx, dir)) = debug_dump.as_ref()
+                && let Some(frame) = mm_fast.as_ref()
+            {
+                debug_frames::write(dir, "minimap_fast", *idx, frame);
+            }
             let now = state.start_instant.elapsed().as_secs_f64();
             let fast_pose = {
                 let mut tr_guard = state.tracker.lock().unwrap_or_else(|e| e.into_inner());
@@ -324,6 +336,11 @@ fn run_tick_worker(state: &AppState, p: TickParams) -> TickOutput {
             } else {
                 None
             };
+            if let Some((idx, dir)) = debug_dump.as_ref()
+                && let Some(frame) = hud_bgra.as_ref()
+            {
+                debug_frames::write(dir, "minimap", *idx, frame);
+            }
 
             let rec_opt = state
                 .minimap_recorder
@@ -682,6 +699,9 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
     let mut hdr_clip_streak: usize = 0;
     let mut hdr_warned = false;
     let mut last_wgc_win_status = String::new();
+    let mut last_tracker_debug: Option<(String, String, Option<String>)> = None;
+    let mut last_mode_debug: Option<(String, String)> = None;
+    let mut last_map_debug: Option<String> = None;
 
     let reset_rate_window = |start: &mut Option<Instant>,
                              full: &mut usize,
@@ -1029,6 +1049,48 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             }
         };
 
+        let mode_key = (
+            format!("{:?}", tick_out.mode),
+            state
+                .state_machine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .state()
+                .as_str()
+                .to_owned(),
+        );
+        if last_mode_debug.as_ref() != Some(&mode_key) {
+            tracing::debug!(
+                target: "gh_app::tracking",
+                mode = %mode_key.0,
+                map_state = %mode_key.1,
+                minimap_active,
+                fast_ok = heading_fast_ok,
+                "tracking tick mode"
+            );
+            last_mode_debug = Some(mode_key);
+        }
+
+        if let Some(step) = tick_out.step_res.as_ref() {
+            let map_key = format!(
+                "{} open={} anchors={} slider_strict={} slider_cc={:.3} gear={:.3} close={:.3} cut={:?} bhatt={:?} auto_sync={}",
+                step.state.as_str(),
+                step.check.is_open,
+                step.check.anchor_count,
+                step.check.slider_strict_ok,
+                step.check.slider_ccoeff,
+                step.check.gear_score,
+                step.check.close_score,
+                step.scene_cut,
+                step.bhatt_dist,
+                step.should_auto_sync
+            );
+            if last_map_debug.as_ref() != Some(&map_key) {
+                tracing::debug!(target: "gh_app::tracking", "{map_key}");
+                last_map_debug = Some(map_key);
+            }
+        }
+
         match tick_out.mode {
             TickMode::Minimap => {
                 last_full_step_mono = Some(Instant::now());
@@ -1359,6 +1421,24 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             TickMode::Minimap | TickMode::MinimapFast => {
                 hide_mmap_overlay();
                 if let Some(ref pose) = tick_out.pose {
+                    let debug_key = (
+                        pose.state.as_str().to_owned(),
+                        pose.match_method.clone(),
+                        pose.reason.clone(),
+                    );
+                    if last_tracker_debug.as_ref() != Some(&debug_key) {
+                        tracing::debug!(
+                            target: "gh_app::tracking",
+                            state = pose.state.as_str(),
+                            match_method = %pose.match_method,
+                            reason = ?pose.reason,
+                            map_id = ?pose.map_id,
+                            confidence = pose.confidence,
+                            stationary = pose.stationary,
+                            "minimap tracker state"
+                        );
+                        last_tracker_debug = Some(debug_key);
+                    }
                     if pose.hdr_clipped {
                         hdr_clip_streak += 1;
                         if hdr_clip_streak >= HDR_CLIP_STREAK_WARN && !hdr_warned {
@@ -1985,5 +2065,59 @@ mod tests {
             resolve_minimap_area(&db, None, 2, f64::NAN, 0.0),
             (None, None)
         );
+    }
+}
+
+mod debug_frames {
+    use gh_core::frame::FrameBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const MAX_FRAMES: u32 = 10;
+    const INTERVAL: Duration = Duration::from_secs(2);
+
+    struct DumpState {
+        dir: PathBuf,
+        next_due: Instant,
+        count: u32,
+    }
+
+    static STATE: OnceLock<Mutex<Option<DumpState>>> = OnceLock::new();
+
+    pub fn begin() -> Option<(u32, PathBuf)> {
+        let dir = PathBuf::from(std::env::var_os("GH_DEBUG_DUMP_FRAMES")?);
+        let mut guard = STATE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            std::fs::create_dir_all(&dir).ok()?;
+            tracing::info!("[Debug] writing capture frames to {}", dir.display());
+            *guard = Some(DumpState {
+                dir: dir.clone(),
+                next_due: Instant::now(),
+                count: 0,
+            });
+        }
+        let state = guard.as_mut()?;
+        if state.count >= MAX_FRAMES {
+            return None;
+        }
+        let now = Instant::now();
+        if now < state.next_due {
+            return None;
+        }
+        let idx = state.count;
+        state.count += 1;
+        state.next_due = now + INTERVAL;
+        Some((idx, state.dir.clone()))
+    }
+
+    pub fn write(dir: &Path, prefix: &str, idx: u32, frame: &FrameBuf) {
+        let path = dir.join(format!("{prefix}_{idx:04}.png"));
+        if let Err(err) = gh_cv::image_io::write_image_frame(&path, frame.as_view(), Some("png")) {
+            tracing::warn!("[Debug] failed to write {}: {err}", path.display());
+        }
     }
 }
