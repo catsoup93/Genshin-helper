@@ -118,6 +118,16 @@ impl WindowQuery for LinuxWindowQuery {
         self.capture.is_delivering()
     }
 
+    fn game_focus_state(&self, titles: &[&str]) -> Option<bool> {
+        if let Some(geometry) = self.geometry.latest()
+            && geometry.game_focused.is_some()
+        {
+            return geometry.game_focused;
+        }
+        self.find_game_window(titles, false)
+            .map(|window| self.is_window_foreground(window.id))
+    }
+
     fn is_game_visible_unfocused(
         &self,
         _window: gh_core::platform::WindowId,

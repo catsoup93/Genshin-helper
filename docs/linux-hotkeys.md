@@ -272,11 +272,23 @@ Off by default. Enable it in `config.json`:
 }
 ```
 
+The loaded path is printed at startup as `[Startup] Config: ...`. A binary run
+from the checkout (`rust/target/...`) uses the repository `config.json`; an
+installed Linux build uses
+`${XDG_DATA_HOME:-$HOME/.local/share}/genshin-helper/config.json`. Override with
+`--config <path>`. Editing the other file will not enable evdev.
+
 `linux_evdev_hotkeys` must be `true` before the app touches `/dev/input`.
-`linux_evdev_require_focus` defaults to `true`: a chord only fires when
-`WindowQuery` reports the game window focused (with the current stream-derived
-query, while capture frames are flowing). Set it to `false` to fire regardless
-of focus.
+`linux_evdev_require_focus` defaults to `true`. On Hyprland the gate uses the
+matched game window's `focusHistoryID` (so `steam_proton` / `Genshin Impact`
+works); without that data it falls back to capture delivery, and if focus is
+unknown it allows the chord and logs that `require_focus` could not be enforced.
+Dropped chords are logged as `dropped <action>: game window is not focused`.
+Set it to `false` to fire regardless of focus.
+
+Startup logs list every opened keyboard by path and name, every skipped device
+and why, and the number of parsed action chords. A matched chord logs one
+debug line with the action name; raw key events are never logged.
 
 ### Permissions
 

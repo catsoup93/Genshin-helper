@@ -177,6 +177,15 @@ pub trait WindowQuery: Send + Sync {
     /// Returns true when `window` is the current foreground window.
     fn is_window_foreground(&self, window: WindowId) -> bool;
 
+    /// Returns whether the game window is currently focused.
+    ///
+    /// `None` means the backend cannot determine focus. The default derives it
+    /// from `find_game_window` + `is_window_foreground`.
+    fn game_focus_state(&self, titles: &[&str]) -> Option<bool> {
+        self.find_game_window(titles, false)
+            .map(|window| self.is_window_foreground(window.id))
+    }
+
     /// Returns true when the game window is visible and not covered by another
     /// application, ignoring the supplied overlay windows.
     fn is_game_visible_unfocused(

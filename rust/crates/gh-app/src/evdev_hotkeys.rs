@@ -21,7 +21,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MOD_SHIFT: u8 = 1 << 0;
 const MOD_ALT: u8 = 1 << 1;
@@ -29,6 +29,7 @@ const MOD_CTRL: u8 = 1 << 2;
 const MOD_META: u8 = 1 << 3;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
+const FOCUS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Starts the opt-in evdev supervisor on its own thread.
 pub fn spawn(
@@ -53,10 +54,18 @@ pub fn spawn(
         require_focus: config.linux_evdev_require_focus,
         active: Arc::new(Mutex::new(HashSet::new())),
         ignored: HashSet::new(),
+        reported_errors: HashSet::new(),
         warned: false,
         no_devices_logged: false,
         last_count: 0,
     };
+    tracing::info!(
+        target: "gh_app::hotkeys",
+        chords = supervisor.chords.len(),
+        require_focus = supervisor.require_focus,
+        "[Hotkeys] evdev: loaded {} configured action chord(s)",
+        supervisor.chords.len()
+    );
     let spawn_result = std::thread::Builder::new()
         .name("gh-evdev-hotkeys".to_owned())
         .spawn(move || supervisor.run(shutdown));
@@ -68,7 +77,7 @@ pub fn spawn(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Chord {
     modifiers: u8,
     key: u16,
@@ -121,6 +130,7 @@ struct Supervisor {
     require_focus: bool,
     active: Arc<Mutex<HashSet<PathBuf>>>,
     ignored: HashSet<PathBuf>,
+    reported_errors: HashSet<PathBuf>,
     warned: bool,
     no_devices_logged: bool,
     last_count: usize,
@@ -177,6 +187,7 @@ impl Supervisor {
         // Drop ignored paths that no longer exist so a reused event node can be
         // checked again after a device is replaced.
         self.ignored.retain(|path| path.exists());
+        self.reported_errors.retain(|path| path.exists());
 
         let mut count = 0;
         for entry in entries.flatten() {
@@ -196,21 +207,48 @@ impl Supervisor {
                 continue;
             }
 
-            match open_keyboard(&path) {
-                Ok(Some(device)) => {
+            match open_device(&path) {
+                Ok((device, name)) => {
+                    if !is_keyboard(&device) {
+                        tracing::info!(
+                            target: "gh_app::hotkeys",
+                            path = %path.display(),
+                            name = %name,
+                            "[Hotkeys] evdev: skipped device (not a keyboard)"
+                        );
+                        self.ignored.insert(path);
+                        continue;
+                    }
+                    tracing::info!(
+                        target: "gh_app::hotkeys",
+                        path = %path.display(),
+                        name = %name,
+                        "[Hotkeys] evdev: opened keyboard"
+                    );
                     lock(&self.active).insert(path.clone());
                     self.spawn_reader(device, path);
                     count += 1;
                 }
-                Ok(None) => {
-                    self.ignored.insert(path);
-                }
                 Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    if self.reported_errors.insert(path.clone()) {
+                        tracing::warn!(
+                            target: "gh_app::hotkeys",
+                            path = %path.display(),
+                            error = %err,
+                            "[Hotkeys] evdev: skipped device (permission denied)"
+                        );
+                    }
                     self.warn_permission(&err);
                 }
-                Err(_) => {
-                    // Device disappeared mid-scan or is otherwise transient;
-                    // retry on the next scan.
+                Err(err) => {
+                    if self.reported_errors.insert(path.clone()) {
+                        tracing::info!(
+                            target: "gh_app::hotkeys",
+                            path = %path.display(),
+                            error = %err,
+                            "[Hotkeys] evdev: skipped device (open failed)"
+                        );
+                    }
                 }
             }
         }
@@ -224,13 +262,26 @@ impl Supervisor {
         let require_focus = self.require_focus;
         let active = Arc::clone(&self.active);
         let path_for_reader = path.clone();
+        let path_for_log = path.clone();
         let spawn_result = std::thread::Builder::new()
             .name("gh-evdev-reader".to_owned())
             .spawn(move || {
-                read_device(device, &chords, &hotkey, &window_query, require_focus);
+                read_device(
+                    device,
+                    &path_for_log,
+                    &chords,
+                    &hotkey,
+                    &window_query,
+                    require_focus,
+                );
                 lock(&active).remove(&path_for_reader);
             });
-        if spawn_result.is_err() {
+        if let Err(err) = spawn_result {
+            tracing::warn!(
+                target: "gh_app::hotkeys",
+                path = %path.display(),
+                "[Hotkeys] evdev: could not start reader thread: {err}"
+            );
             lock(&self.active).remove(&path);
         }
     }
@@ -253,13 +304,14 @@ impl Supervisor {
     }
 }
 
-fn open_keyboard(path: &Path) -> io::Result<Option<RawDevice>> {
+fn open_device(path: &Path) -> io::Result<(RawDevice, String)> {
     // Read-only: File::open never requests write access. Do not use
     // RawDevice::open here because it first tries read/write.
     let file = File::open(path)?;
     let fd: OwnedFd = file.into();
     let device = RawDevice::from_fd(fd)?;
-    Ok(is_keyboard(&device).then_some(device))
+    let name = device.name().unwrap_or("unknown").to_owned();
+    Ok((device, name))
 }
 
 fn is_keyboard(device: &RawDevice) -> bool {
@@ -274,12 +326,15 @@ fn is_keyboard(device: &RawDevice) -> bool {
 
 fn read_device(
     mut device: RawDevice,
+    device_path: &Path,
     chords: &HashMap<Chord, String>,
     hotkey: &Arc<dyn HotkeyBackend>,
     window_query: &Arc<dyn WindowQuery>,
     require_focus: bool,
 ) {
     let mut state = KeyState::default();
+    let mut last_focus_drop_log: Option<Instant> = None;
+    let mut focus_unknown_logged = false;
     loop {
         let events = match device.fetch_events() {
             Ok(events) => events,
@@ -302,8 +357,47 @@ fn read_device(
             }
             let key = KeyCode::new(event.code());
             if let Some(action) = state.handle_key(key, event.value(), chords) {
-                if require_focus && !game_focused(window_query) {
-                    continue;
+                tracing::debug!(
+                    target: "gh_app::hotkeys",
+                    action = %action,
+                    device = %device_path.display(),
+                    "[Hotkeys] evdev: matched chord for {action}"
+                );
+                if require_focus {
+                    match game_focus_state(window_query) {
+                        Some(true) => {}
+                        Some(false) => {
+                            let now = Instant::now();
+                            let should_log = last_focus_drop_log
+                                .is_none_or(|last| now.duration_since(last) >= FOCUS_LOG_INTERVAL);
+                            if should_log {
+                                tracing::info!(
+                                    target: "gh_app::hotkeys",
+                                    action = %action,
+                                    device = %device_path.display(),
+                                    "[Hotkeys] evdev: dropped {action}: game window is not focused"
+                                );
+                                last_focus_drop_log = Some(now);
+                            } else {
+                                tracing::debug!(
+                                    target: "gh_app::hotkeys",
+                                    action = %action,
+                                    "[Hotkeys] evdev: dropped {action}: game window is not focused"
+                                );
+                            }
+                            continue;
+                        }
+                        None => {
+                            if !focus_unknown_logged {
+                                tracing::info!(
+                                    target: "gh_app::hotkeys",
+                                    device = %device_path.display(),
+                                    "[Hotkeys] evdev: focus unavailable; allowing chords because require_focus cannot be enforced"
+                                );
+                                focus_unknown_logged = true;
+                            }
+                        }
+                    }
                 }
                 let _ = hotkey.trigger(action);
             }
@@ -311,10 +405,8 @@ fn read_device(
     }
 }
 
-fn game_focused(window_query: &Arc<dyn WindowQuery>) -> bool {
-    window_query
-        .find_game_window(&crate::state::WINDOW_TITLES, false)
-        .is_some_and(|window| window_query.is_window_foreground(window.id))
+fn game_focus_state(window_query: &Arc<dyn WindowQuery>) -> Option<bool> {
+    window_query.game_focus_state(&crate::state::WINDOW_TITLES)
 }
 
 fn modifier_bit(key: KeyCode) -> Option<u8> {
@@ -385,10 +477,38 @@ fn keycode_for(raw: &str) -> Option<KeyCode> {
     if lower.len() == 1 {
         let ch = lower.chars().next()?;
         if ch.is_ascii_lowercase() {
-            // KEY_A..KEY_Z are contiguous in the Linux input keycode table.
-            return Some(KeyCode::new(
-                KeyCode::KEY_A.code() + (ch as u8 - b'a') as u16,
-            ));
+            // Linux keycodes are NOT alphabetical (KEY_A=30, KEY_F=33,
+            // KEY_H=35, KEY_Q=16, ...); a numeric offset from KEY_A maps
+            // Alt+F to KEY_H and silently breaks every letter chord.
+            return Some(match ch {
+                'a' => KeyCode::KEY_A,
+                'b' => KeyCode::KEY_B,
+                'c' => KeyCode::KEY_C,
+                'd' => KeyCode::KEY_D,
+                'e' => KeyCode::KEY_E,
+                'f' => KeyCode::KEY_F,
+                'g' => KeyCode::KEY_G,
+                'h' => KeyCode::KEY_H,
+                'i' => KeyCode::KEY_I,
+                'j' => KeyCode::KEY_J,
+                'k' => KeyCode::KEY_K,
+                'l' => KeyCode::KEY_L,
+                'm' => KeyCode::KEY_M,
+                'n' => KeyCode::KEY_N,
+                'o' => KeyCode::KEY_O,
+                'p' => KeyCode::KEY_P,
+                'q' => KeyCode::KEY_Q,
+                'r' => KeyCode::KEY_R,
+                's' => KeyCode::KEY_S,
+                't' => KeyCode::KEY_T,
+                'u' => KeyCode::KEY_U,
+                'v' => KeyCode::KEY_V,
+                'w' => KeyCode::KEY_W,
+                'x' => KeyCode::KEY_X,
+                'y' => KeyCode::KEY_Y,
+                'z' => KeyCode::KEY_Z,
+                _ => return None,
+            });
         }
         match ch {
             '0' => return Some(KeyCode::KEY_0),
@@ -483,11 +603,57 @@ mod tests {
             Some("sync")
         );
         assert_eq!(
+            chords.get(&chord(MOD_ALT, KeyCode::KEY_F)).map(String::as_str),
+            Some("nav_mark")
+        );
+        assert_eq!(
+            chords.get(&chord(MOD_ALT, KeyCode::KEY_H)).map(String::as_str),
+            Some("nav_guide")
+        );
+        assert_eq!(
             chords.get(&chord(MOD_ALT, KeyCode::KEY_GRAVE)).map(String::as_str),
             Some("radar_toggle")
         );
         assert!(parse_chord("alt+mouse4").is_none());
         assert!(parse_chord("alt+shift+f").is_some());
+    }
+
+    #[test]
+    fn letter_chords_use_linux_keycodes() {
+        assert_eq!(
+            parse_chord("alt+f"),
+            Some(chord(MOD_ALT, KeyCode::KEY_F))
+        );
+        assert_eq!(
+            parse_chord("alt+h"),
+            Some(chord(MOD_ALT, KeyCode::KEY_H))
+        );
+        assert_eq!(
+            parse_chord("alt+q"),
+            Some(chord(MOD_ALT, KeyCode::KEY_Q))
+        );
+        assert_eq!(
+            parse_chord("alt+e"),
+            Some(chord(MOD_ALT, KeyCode::KEY_E))
+        );
+    }
+
+    #[test]
+    fn alt_f_and_alt_h_fire_nav_actions() {
+        let chords = build_chords(&AppConfig::default());
+        let mut state = KeyState::default();
+
+        assert_eq!(state.handle_key(KeyCode::KEY_LEFTALT, 1, &chords), None);
+        assert_eq!(
+            state.handle_key(KeyCode::KEY_F, 1, &chords),
+            Some("nav_mark")
+        );
+        assert_eq!(state.handle_key(KeyCode::KEY_F, 0, &chords), None);
+        assert_eq!(
+            state.handle_key(KeyCode::KEY_H, 1, &chords),
+            Some("nav_guide")
+        );
+        assert_eq!(state.handle_key(KeyCode::KEY_LEFTALT, 0, &chords), None);
     }
 
     #[test]

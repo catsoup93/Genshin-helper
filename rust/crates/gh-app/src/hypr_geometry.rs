@@ -27,6 +27,9 @@ pub(crate) struct CompositorGeometry {
     /// Monitor scale factor used to convert Hyprland's logical coordinates
     /// back to physical pixels.
     pub scale: f64,
+    /// True/False when Hyprland's client focus history identifies the matched
+    /// game window as focused. `None` when the compositor does not expose it.
+    pub game_focused: Option<bool>,
 }
 
 /// Warns once when the selected PipeWire window does not match the geometry of
@@ -205,11 +208,20 @@ fn parse_geometry(
             .get("fullscreen")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        matched = Some((RectI32 { x, y, width, height }, monitor_id, fullscreen));
+        let game_focused = client
+            .get("focusHistoryID")
+            .and_then(Value::as_i64)
+            .map(|focus| focus == 0);
+        matched = Some((
+            RectI32 { x, y, width, height },
+            monitor_id,
+            fullscreen,
+            game_focused,
+        ));
         break;
     }
 
-    let (mut window_rect, monitor_id, fullscreen) = matched?;
+    let (mut window_rect, monitor_id, fullscreen, game_focused) = matched?;
     let monitor = monitors
         .iter()
         .find(|monitor| monitor.get("id").and_then(Value::as_u64) == Some(monitor_id))?;
@@ -237,6 +249,7 @@ fn parse_geometry(
         window_rect,
         monitor_rect,
         scale,
+        game_focused,
     })
 }
 
@@ -305,7 +318,8 @@ mod tests {
     fn steam_proton_fullscreen_matches_4k_monitor() {
         let clients = r#"[{
             "mapped":true,"at":[0,0],"size":[3840,2160],
-            "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2
+            "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2,
+            "focusHistoryID":0
         }]"#;
         let geometry = parse_geometry(clients, MONITORS, &["Genshin Impact"])
             .expect("steam_proton fullscreen");
@@ -320,6 +334,7 @@ mod tests {
         );
         assert_eq!(geometry.window_rect, geometry.monitor_rect);
         assert_eq!(geometry.scale, 1.0);
+        assert_eq!(geometry.game_focused, Some(true));
     }
 
     #[test]
@@ -337,13 +352,15 @@ mod tests {
             },
             {
                 "mapped":true,"hidden":false,"at":[0,0],"size":[3840,2160],
-                "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2
+                "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2,
+                "focusHistoryID":1
             }
         ]"#;
         let geometry = parse_geometry(clients, MONITORS, &["Genshin Impact", "原神"])
             .expect("game window after ignored browser/terminal");
         assert_eq!(geometry.window_rect.width, 3840);
         assert_eq!(geometry.window_rect.height, 2160);
+        assert_eq!(geometry.game_focused, Some(false));
     }
 
     #[test]
