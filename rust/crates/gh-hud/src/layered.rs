@@ -3,9 +3,7 @@
 
 use crate::{HudError, HudResult};
 use gh_core::frame::RectI32;
-use gh_core::platform::{
-    OverlayBackend, OverlayConfig, OverlayHandler, OverlayMessage, OverlayResult, OverlaySurface,
-};
+use gh_core::platform::{OverlayBackend, OverlayConfig, OverlayHandler, OverlayResult};
 use gh_win32::capture::{
     WindowFinder, ensure_default_desktop, ensure_dpi_awareness, BITBLT_ROP_SRCCOPY,
 };
