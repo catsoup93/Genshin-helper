@@ -3,6 +3,9 @@
 
 use crate::{HudError, HudResult};
 use gh_core::frame::RectI32;
+use gh_core::platform::{
+    OverlayBackend, OverlayConfig, OverlayHandler, OverlayMessage, OverlayResult, OverlaySurface,
+};
 use gh_win32::capture::{
     WindowFinder, ensure_default_desktop, ensure_dpi_awareness, BITBLT_ROP_SRCCOPY,
 };
@@ -40,7 +43,40 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
+pub use gh_core::platform::{OverlayHandler as LayeredHandler, OverlayMessage, OverlaySurface};
 pub use gh_core::{WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP_CAPTURE_AFFINITY};
+
+pub const WM_APP_OVERLAY_SHOW: u32 = WM_APP + 1;
+pub const WM_APP_OVERLAY_UPDATE: u32 = WM_APP + 2;
+pub const WM_APP_OVERLAY_HIDE: u32 = WM_APP + 3;
+pub const WM_APP_OVERLAY_CLOSE: u32 = WM_APP + 4;
+pub const WM_APP_OVERLAY_EDIT: u32 = WM_APP + 5;
+pub const WM_APP_OVERLAY_ASSET_READY: u32 = WM_APP + 6;
+
+fn overlay_message_id(msg: OverlayMessage) -> u32 {
+    match msg {
+        OverlayMessage::Show => WM_APP_OVERLAY_SHOW,
+        OverlayMessage::Update => WM_APP_OVERLAY_UPDATE,
+        OverlayMessage::Hide => WM_APP_OVERLAY_HIDE,
+        OverlayMessage::Close => WM_APP_OVERLAY_CLOSE,
+        OverlayMessage::Edit { .. } => WM_APP_OVERLAY_EDIT,
+        OverlayMessage::AssetReady => WM_APP_OVERLAY_ASSET_READY,
+    }
+}
+
+fn overlay_message_from_id(msg: u32, wparam: usize) -> Option<OverlayMessage> {
+    match msg {
+        WM_APP_OVERLAY_SHOW => Some(OverlayMessage::Show),
+        WM_APP_OVERLAY_UPDATE => Some(OverlayMessage::Update),
+        WM_APP_OVERLAY_HIDE => Some(OverlayMessage::Hide),
+        WM_APP_OVERLAY_CLOSE => Some(OverlayMessage::Close),
+        WM_APP_OVERLAY_EDIT => Some(OverlayMessage::Edit {
+            enabled: wparam != 0,
+        }),
+        WM_APP_OVERLAY_ASSET_READY => Some(OverlayMessage::AssetReady),
+        _ => None,
+    }
+}
 
 pub const WDA_REFRESH_INTERVAL_MS: u64 = 2000;
 pub const WDA_REFRESH_MS: u32 = 2000;
@@ -528,6 +564,25 @@ impl Default for LayeredWindowConfig {
     }
 }
 
+impl From<OverlayConfig> for LayeredWindowConfig {
+    fn from(config: OverlayConfig) -> Self {
+        Self {
+            class_prefix: config.class_prefix,
+            window_title: config.window_title,
+            thread_name: config.thread_name,
+            screen_offset: config.screen_offset,
+            enable_wda: config.enable_wda.unwrap_or(true),
+            initial_capture_visible: config.initial_capture_visible.unwrap_or(false),
+            wda_refresh_ms: config.wda_refresh_ms,
+            resizable: config.resizable,
+            clamp_to_monitor: config.clamp_to_monitor,
+            min_size: config.min_size,
+            max_size: config.max_size,
+            resize_border_px: config.resize_border_px,
+        }
+    }
+}
+
 /// Pure hit-test resolver for resizable layered windows during edit mode.
 pub fn compute_resize_hit_test(screen_x: i32, screen_y: i32, rect: RectI32, border_px: i32) -> u32 {
     let b = border_px.max(4);
@@ -675,33 +730,6 @@ pub fn apply_direct_drag_resize(
     }
 }
 
-/// Trait implemented by UI-thread overlay controllers (`toast`, `nav_hud`, `radar_map`) hosted in `LayeredWindowHost`.
-pub trait LayeredHandler: Send + 'static {
-    fn on_app_message(
-        &mut self,
-        _ctx: &mut LayeredWindowCtx<'_>,
-        _msg: u32,
-        _wparam: usize,
-        _lparam: isize,
-    ) -> Option<isize> {
-        None
-    }
-
-    fn on_timer(&mut self, _ctx: &mut LayeredWindowCtx<'_>, _timer_id: usize) {}
-
-    fn on_drag_start(&mut self, _ctx: &mut LayeredWindowCtx<'_>) {}
-
-    fn on_moving(&mut self, _ctx: &mut LayeredWindowCtx<'_>, _window_rect: RectI32) {}
-
-    fn on_sizing(&mut self, _ctx: &mut LayeredWindowCtx<'_>, _window_rect: RectI32) {}
-
-    fn on_drag_end(&mut self, _ctx: &mut LayeredWindowCtx<'_>, _window_rect: RectI32) {}
-
-    fn on_wheel(&mut self, _ctx: &mut LayeredWindowCtx<'_>, _delta: i16, _ctrl_held: bool) {}
-
-    fn on_destroy(&mut self, _ctx: &mut LayeredWindowCtx<'_>) {}
-}
-
 struct HostMutable {
     hwnd: isize,
     closed: bool,
@@ -718,8 +746,14 @@ struct HostShared {
     ready_cv: Condvar,
     capture_visible: AtomicBool,
     wda_refresh_count: AtomicUsize,
-    config: LayeredWindowConfig,
+    config: Mutex<LayeredWindowConfig>,
     class_name: String,
+}
+
+impl HostShared {
+    fn cfg(&self) -> std::sync::MutexGuard<'_, LayeredWindowConfig> {
+        self.config.lock().expect("layered config lock poisoned")
+    }
 }
 
 /// Safe UI-thread context passed to `LayeredHandler` callbacks inside `wndproc`.
@@ -792,7 +826,7 @@ impl<'a> LayeredWindowCtx<'a> {
     /// Updates `WDA_NONE` / `WDA_EXCLUDEFROMCAPTURE` immediately from the UI thread.
     pub fn set_capture_visible(&mut self, visible: bool) {
         self.shared.capture_visible.store(visible, Ordering::Release);
-        if self.shared.config.enable_wda
+        if self.shared.cfg().enable_wda
             && !self.hwnd.0.is_null()
             && refresh_exclude_from_capture(self.hwnd.0 as isize, !visible)
         {
@@ -936,6 +970,127 @@ impl<'a> LayeredWindowCtx<'a> {
     }
 }
 
+impl OverlaySurface for LayeredWindowCtx<'_> {
+    fn window_id(&self) -> isize {
+        self.raw_hwnd()
+    }
+
+    fn is_visible(&self) -> bool {
+        LayeredWindowCtx::is_visible(self)
+    }
+
+    fn is_dragging(&self) -> bool {
+        LayeredWindowCtx::is_dragging(self)
+    }
+
+    fn is_edit_mode(&self) -> bool {
+        LayeredWindowCtx::is_edit_mode(self)
+    }
+
+    fn is_click_through(&self) -> bool {
+        LayeredWindowCtx::is_click_through(self)
+    }
+
+    fn surface_size(&self) -> (i32, i32) {
+        LayeredWindowCtx::surface_size(self)
+    }
+
+    fn surface_realloc_count(&self) -> usize {
+        LayeredWindowCtx::surface_realloc_count(self)
+    }
+
+    fn screen_offset(&self) -> (i32, i32) {
+        LayeredWindowCtx::screen_offset(self)
+    }
+
+    fn set_edit_mode(&mut self, enabled: bool) {
+        LayeredWindowCtx::set_edit_mode(self, enabled);
+    }
+
+    fn set_capture_visible(&mut self, visible: bool) {
+        LayeredWindowCtx::set_capture_visible(self, visible);
+    }
+
+    fn present_premultiplied_rgba(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        pm_rgba: &[u8],
+        global_alpha: u8,
+        keep_position: bool,
+    ) -> OverlayResult<()> {
+        LayeredWindowCtx::present_premultiplied_rgba(
+            self,
+            x,
+            y,
+            w,
+            h,
+            pm_rgba,
+            global_alpha,
+            keep_position,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    fn present_straight_rgba(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        rgba: &[u8],
+        global_alpha: u8,
+        keep_position: bool,
+    ) -> OverlayResult<()> {
+        LayeredWindowCtx::present_straight_rgba(
+            self,
+            x,
+            y,
+            w,
+            h,
+            rgba,
+            global_alpha,
+            keep_position,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    fn present_alpha(&mut self, global_alpha: u8) -> bool {
+        LayeredWindowCtx::present_alpha(self, global_alpha)
+    }
+
+    fn present_position(&mut self, x: i32, y: i32, global_alpha: u8) -> bool {
+        LayeredWindowCtx::present_position(self, x, y, global_alpha)
+    }
+
+    fn hide(&mut self) {
+        LayeredWindowCtx::hide(self);
+    }
+
+    fn hide_and_release_surface(&mut self) {
+        LayeredWindowCtx::hide_and_release_surface(self);
+    }
+
+    fn set_timer(&self, id: usize, interval_ms: u32) {
+        LayeredWindowCtx::set_timer(self, id, interval_ms);
+    }
+
+    fn kill_timer(&self, id: usize) {
+        LayeredWindowCtx::kill_timer(self, id);
+    }
+
+    fn destroy_window(&mut self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: Valid HWND on owning UI thread.
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DirectDragState {
     hit: u32,
@@ -971,7 +1126,7 @@ impl WindowInner {
     }
 
     fn apply_wda(&self, hwnd: HWND) {
-        if !self.shared.config.enable_wda {
+        if !self.shared.cfg().enable_wda {
             return;
         }
         let exclude = !self.shared.capture_visible.load(Ordering::Acquire);
@@ -1078,7 +1233,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => {
             if state.inner.edit_mode {
-                if state.inner.shared.config.resizable {
+                if state.inner.shared.cfg().resizable {
                     // Use direct pointer capture (`WM_LBUTTONDOWN` + `SetCapture`) instead of
                     // `DefWindowProcW`'s modal sizing/moving loop so Windows 11 DWM edge-Snap
                     // never stretches the orthogonal axis or fights `UpdateLayeredWindow`.
@@ -1092,7 +1247,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
         }
         WM_SETCURSOR => {
             if state.inner.edit_mode {
-                let cursor_id = if state.inner.shared.config.resizable {
+                let cursor_id = if state.inner.shared.cfg().resizable {
                     let hit = if let Some(drag) = state.inner.direct_drag {
                         drag.hit
                     } else {
@@ -1110,7 +1265,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
                                 pt.x,
                                 pt.y,
                                 rect,
-                                state.inner.shared.config.resize_border_px,
+                                state.inner.shared.cfg().resize_border_px,
                             )
                         } else {
                             HTCAPTION
@@ -1139,7 +1294,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
             }
         }
         WM_LBUTTONDOWN => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable {
+            if state.inner.edit_mode && state.inner.shared.cfg().resizable {
                 let mut pt = POINT::default();
                 let mut rc = RECT::default();
                 // SAFETY: Valid HWND on owning UI thread.
@@ -1167,11 +1322,11 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
                         pt.x,
                         pt.y,
                         screen_rect,
-                        state.inner.shared.config.resize_border_px,
+                        state.inner.shared.cfg().resize_border_px,
                     );
                     let cx = start_rect.x + start_rect.width / 2;
                     let cy = start_rect.y + start_rect.height / 2;
-                    let wa = if state.inner.shared.config.clamp_to_monitor {
+                    let wa = if state.inner.shared.cfg().clamp_to_monitor {
                         query_monitor_bounds(cx, cy)
                     } else {
                         query_monitor_work_area(cx, cy)
@@ -1218,8 +1373,8 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
                         drag.start_rect,
                         dx,
                         dy,
-                        state.inner.shared.config.min_size,
-                        state.inner.shared.config.max_size,
+                        state.inner.shared.cfg().min_size,
+                        state.inner.shared.cfg().max_size,
                         Some(drag.work_area),
                     );
                     if next_rect != drag.last_rect {
@@ -1257,7 +1412,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
             }
         }
         WM_SIZING => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable && lparam.0 != 0 {
+            if state.inner.edit_mode && state.inner.shared.cfg().resizable && lparam.0 != 0 {
                 // SAFETY: `lparam` points to a mutable `RECT` owned by Win32 during `WM_SIZING`.
                 let rc = unsafe { &mut *(lparam.0 as *mut RECT) };
                 let mut rect = RectI32 {
@@ -1269,8 +1424,8 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
                 clamp_sizing_rect(
                     wparam.0,
                     &mut rect,
-                    state.inner.shared.config.min_size,
-                    state.inner.shared.config.max_size,
+                    state.inner.shared.cfg().min_size,
+                    state.inner.shared.cfg().max_size,
                 );
                 rc.left = rect.x;
                 rc.top = rect.y;
@@ -1285,7 +1440,7 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
             }
         }
         WM_MOUSEWHEEL => {
-            if state.inner.edit_mode && state.inner.shared.config.resizable {
+            if state.inner.edit_mode && state.inner.shared.cfg().resizable {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 let ctrl_held = (wparam.0 & 0x0008) != 0; // MK_CONTROL
                 let mut ctx = state.inner.ctx(hwnd);
@@ -1351,12 +1506,13 @@ unsafe extern "system" fn layered_wnd_proc<H: LayeredHandler>(
             LRESULT(0)
         }
         _ if (WM_APP..=0xBFFF).contains(&msg) => {
+            let Some(message) = overlay_message_from_id(msg, wparam.0) else {
+                // SAFETY: Default handling for unhandled app messages.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            };
             let mut ctx = state.inner.ctx(hwnd);
-            if let Some(res) = state
-                .handler
-                .on_app_message(&mut ctx, msg, wparam.0, lparam.0)
-            {
-                LRESULT(res)
+            if state.handler.on_app_message(&mut ctx, message) {
+                LRESULT(0)
             } else {
                 // SAFETY: Default handling for unhandled app messages.
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1397,7 +1553,7 @@ impl LayeredWindowHost {
                 ready_cv: Condvar::new(),
                 capture_visible: AtomicBool::new(initial_cap),
                 wda_refresh_count: AtomicUsize::new(0),
-                config,
+                config: Mutex::new(config),
                 class_name,
             }),
             thread: Mutex::new(None),
@@ -1444,7 +1600,7 @@ impl LayeredWindowHost {
                 guard.ready_done = false;
             }
             let shared = Arc::clone(&self.shared);
-            let thread_name = self.shared.config.thread_name.to_owned();
+            let thread_name = self.shared.cfg().thread_name.to_owned();
             let handle = thread::Builder::new()
                 .name(thread_name)
                 .spawn(move || Self::ui_thread_main(shared, make_handler))
@@ -1488,9 +1644,8 @@ impl LayeredWindowHost {
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
-        let title_w: Vec<u16> = shared
-            .config
-            .window_title
+        let title = shared.cfg().window_title;
+        let title_w: Vec<u16> = title
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -1571,18 +1726,18 @@ impl LayeredWindowHost {
             }
         };
 
-        if shared.config.enable_wda {
+        if shared.cfg().enable_wda {
             let exclude = !shared.capture_visible.load(Ordering::Acquire);
             if refresh_exclude_from_capture(hwnd.0 as isize, exclude) {
                 shared.wda_refresh_count.fetch_add(1, Ordering::AcqRel);
             }
-            if shared.config.wda_refresh_ms > 0 {
+            if shared.cfg().wda_refresh_ms > 0 {
                 // SAFETY: `hwnd` is a valid window owned by this UI thread.
                 unsafe {
                     let _ = SetTimer(
                         Some(hwnd),
                         TIMER_ID_WDA_REFRESH,
-                        shared.config.wda_refresh_ms,
+                        shared.cfg().wda_refresh_ms,
                         None,
                     );
                     // Mark active directly inside `WindowState` if pointer is still stored.
@@ -1632,7 +1787,7 @@ impl LayeredWindowHost {
         guard.visible = false;
     }
 
-    pub fn post_message(&self, msg: u32, wparam: usize, lparam: isize) -> bool {
+    fn post_message_raw(&self, msg: u32, wparam: usize, lparam: isize) -> bool {
         let hwnd = {
             let guard = self.shared.state.lock().expect("layered host lock poisoned");
             if guard.closed || guard.hwnd == 0 {
@@ -1644,12 +1799,21 @@ impl LayeredWindowHost {
         unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), msg, WPARAM(wparam), LPARAM(lparam)).is_ok() }
     }
 
+    /// Queues a typed controller message onto the overlay UI thread.
+    pub fn post_overlay_message(&self, msg: OverlayMessage) -> bool {
+        let wparam = match msg {
+            OverlayMessage::Edit { enabled } => usize::from(enabled),
+            _ => 0,
+        };
+        self.post_message_raw(overlay_message_id(msg), wparam, 0)
+    }
+
     /// Updates `capture_visible` and posts `WM_APP_CAPTURE_AFFINITY` (`0x8015`) to the window.
     pub fn set_capture_visible(&self, visible: bool) -> bool {
         self.shared.capture_visible.store(visible, Ordering::Release);
         let hwnd = self.raw_hwnd().unwrap_or(0);
         if hwnd != 0 {
-            self.post_message(WM_APP_CAPTURE_AFFINITY, 0, 0)
+            self.post_message_raw(WM_APP_CAPTURE_AFFINITY, 0, 0)
         } else {
             true
         }
@@ -1758,6 +1922,112 @@ impl LayeredWindowHost {
     }
 }
 
+struct BoxedLayeredHandler(Box<dyn OverlayHandler>);
+
+impl OverlayHandler for BoxedLayeredHandler {
+    fn on_app_message(
+        &mut self,
+        ctx: &mut dyn OverlaySurface,
+        msg: OverlayMessage,
+    ) -> bool {
+        self.0.on_app_message(ctx, msg)
+    }
+
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
+        self.0.on_timer(ctx, timer_id);
+    }
+
+    fn on_drag_start(&mut self, ctx: &mut dyn OverlaySurface) {
+        self.0.on_drag_start(ctx);
+    }
+
+    fn on_moving(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        self.0.on_moving(ctx, window_rect);
+    }
+
+    fn on_sizing(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        self.0.on_sizing(ctx, window_rect);
+    }
+
+    fn on_drag_end(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        self.0.on_drag_end(ctx, window_rect);
+    }
+
+    fn on_wheel(&mut self, ctx: &mut dyn OverlaySurface, delta: i16, ctrl_held: bool) {
+        self.0.on_wheel(ctx, delta, ctrl_held);
+    }
+
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
+        self.0.on_destroy(ctx);
+    }
+}
+
+impl OverlayBackend for LayeredWindowHost {
+    fn ensure_started(
+        &self,
+        config: OverlayConfig,
+        handler: Box<dyn OverlayHandler>,
+    ) -> Option<isize> {
+        let started = {
+            let guard = self.shared.state.lock().expect("layered host lock poisoned");
+            guard.closed || guard.hwnd != 0
+        };
+        if !started {
+            let mut cfg = self.shared.cfg();
+            *cfg = config.into();
+        }
+        LayeredWindowHost::ensure_started(self, move || BoxedLayeredHandler(handler))
+    }
+
+    fn post_message(&self, msg: OverlayMessage) -> bool {
+        self.post_overlay_message(msg)
+    }
+
+    fn set_capture_visible(&self, visible: bool) -> bool {
+        LayeredWindowHost::set_capture_visible(self, visible)
+    }
+
+    fn capture_visible(&self) -> bool {
+        LayeredWindowHost::capture_visible(self)
+    }
+
+    fn raw_window_id(&self) -> Option<isize> {
+        self.raw_hwnd()
+    }
+
+    fn is_visible(&self) -> bool {
+        LayeredWindowHost::is_visible(self)
+    }
+
+    fn is_edit_mode(&self) -> bool {
+        LayeredWindowHost::is_edit_mode(self)
+    }
+
+    fn is_thread_running(&self) -> bool {
+        LayeredWindowHost::is_thread_running(self)
+    }
+
+    fn set_screen_offset(&self, offset: (i32, i32)) {
+        LayeredWindowHost::set_screen_offset(self, offset);
+    }
+
+    fn screen_offset(&self) -> (i32, i32) {
+        LayeredWindowHost::screen_offset(self)
+    }
+
+    fn surface_size(&self) -> (i32, i32) {
+        LayeredWindowHost::surface_size(self)
+    }
+
+    fn surface_realloc_count(&self) -> usize {
+        LayeredWindowHost::surface_realloc_count(self)
+    }
+
+    fn close(&self) {
+        LayeredWindowHost::close(self);
+    }
+}
+
 impl Drop for LayeredWindowHost {
     fn drop(&mut self) {
         self.close();
@@ -1816,6 +2086,7 @@ mod tests {
     use super::*;
     use gh_win32::game_settings::get_window_display_affinity;
     use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use windows::Win32::System::Threading::{
         GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
     };
@@ -1879,51 +2150,42 @@ mod tests {
         assert!(ml <= l && mt <= t && mr >= r && mb >= b);
     }
 
-    const MSG_TEST_PRESENT: u32 = WM_APP + 1;
-    const MSG_TEST_ALPHA: u32 = WM_APP + 2;
-    const MSG_TEST_EDIT: u32 = WM_APP + 3;
-    const MSG_TEST_HIDE: u32 = WM_APP + 4;
-
     struct TestHandler {
         ack_tx: mpsc::Sender<&'static str>,
+        present_size: Arc<Mutex<(i32, i32)>>,
+        alpha: Arc<Mutex<u8>>,
     }
 
     impl LayeredHandler for TestHandler {
-        fn on_app_message(
-            &mut self,
-            ctx: &mut LayeredWindowCtx<'_>,
-            msg: u32,
-            wparam: usize,
-            lparam: isize,
-        ) -> Option<isize> {
+        fn on_app_message(&mut self, ctx: &mut dyn OverlaySurface, msg: OverlayMessage) -> bool {
             match msg {
-                MSG_TEST_PRESENT => {
-                    let w = wparam as i32;
-                    let h = lparam as i32;
+                OverlayMessage::Show => {
+                    let (w, h) = *self.present_size.lock().expect("test size lock");
                     let mut pm = vec![0u8; (w * h * 4) as usize];
                     for px in pm.as_chunks_mut::<4>().0 {
                         px.copy_from_slice(&[34, 197, 94, 220]);
                     }
                     let _ = ctx.present_premultiplied_rgba(10, 20, w, h, &pm, 255, false);
                     let _ = self.ack_tx.send("present");
-                    Some(0)
+                    true
                 }
-                MSG_TEST_ALPHA => {
-                    let _ = ctx.present_alpha((wparam & 0xFF) as u8);
+                OverlayMessage::AssetReady => {
+                    let alpha = *self.alpha.lock().expect("test alpha lock");
+                    let _ = ctx.present_alpha(alpha);
                     let _ = self.ack_tx.send("alpha");
-                    Some(0)
+                    true
                 }
-                MSG_TEST_EDIT => {
-                    ctx.set_edit_mode(wparam != 0);
+                OverlayMessage::Edit { enabled } => {
+                    ctx.set_edit_mode(enabled);
                     let _ = self.ack_tx.send("edit");
-                    Some(0)
+                    true
                 }
-                MSG_TEST_HIDE => {
+                OverlayMessage::Hide => {
                     ctx.hide();
                     let _ = self.ack_tx.send("hide");
-                    Some(0)
+                    true
                 }
-                _ => None,
+                _ => false,
             }
         }
     }
@@ -1958,8 +2220,16 @@ mod tests {
 
         // Warm up baseline after process-wide lazy Win32 initialization.
         let (tx, rx) = mpsc::channel();
+        let present_size = Arc::new(Mutex::new((0, 0)));
+        let alpha = Arc::new(Mutex::new(0u8));
+        let handler_size = Arc::clone(&present_size);
+        let handler_alpha = Arc::clone(&alpha);
         let hwnd = host
-            .ensure_started(move || TestHandler { ack_tx: tx })
+            .ensure_started(move || TestHandler {
+                ack_tx: tx,
+                present_size: handler_size,
+                alpha: handler_alpha,
+            })
             .expect("off-screen layered window must start");
         assert!(host.is_thread_running());
         assert_eq!(host.raw_hwnd(), Some(hwnd));
@@ -1995,7 +2265,8 @@ mod tests {
         assert!(host.wda_refresh_count() > before_timer);
 
         // Snapshot resource count after initial window/DIB creation & present.
-        assert!(host.post_message(MSG_TEST_PRESENT, 128, 48));
+        *present_size.lock().expect("test size lock") = (128, 48);
+        assert!(host.post_overlay_message(OverlayMessage::Show));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("present ack"),
             "present"
@@ -2009,7 +2280,7 @@ mod tests {
         assert_eq!(host.surface_size(), (128, 48));
         assert_hwnd_offscreen_from_virtual_desktop(hwnd);
 
-        assert!(host.post_message(MSG_TEST_PRESENT, 128, 48));
+        assert!(host.post_overlay_message(OverlayMessage::Show));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("reuse ack"),
             "present"
@@ -2017,7 +2288,8 @@ mod tests {
         assert_eq!(host.surface_realloc_count(), reallocs_after_first);
 
         // Alpha update without pixel re-upload.
-        assert!(host.post_message(MSG_TEST_ALPHA, 128, 0));
+        *alpha.lock().expect("test alpha lock") = 128;
+        assert!(host.post_overlay_message(OverlayMessage::AssetReady));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("alpha ack"),
             "alpha"
@@ -2025,7 +2297,8 @@ mod tests {
         assert_eq!(host.surface_realloc_count(), reallocs_after_first);
 
         // Resizing reallocates DIBSection cleanly.
-        assert!(host.post_message(MSG_TEST_PRESENT, 240, 80));
+        *present_size.lock().expect("test size lock") = (240, 80);
+        assert!(host.post_overlay_message(OverlayMessage::Show));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("resize ack"),
             "present"
@@ -2035,7 +2308,7 @@ mod tests {
         assert_eq!(host.surface_realloc_count(), reallocs_after_first + 1);
 
         // Edit mode clears WS_EX_TRANSPARENT; disabling restores it.
-        assert!(host.post_message(MSG_TEST_EDIT, 1, 0));
+        assert!(host.post_overlay_message(OverlayMessage::Edit { enabled: true }));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("edit on ack"),
             "edit"
@@ -2045,7 +2318,7 @@ mod tests {
         assert_eq!(style_edit & WS_EX_TRANSPARENT.0, 0);
         assert!(host.is_edit_mode());
 
-        assert!(host.post_message(MSG_TEST_EDIT, 0, 0));
+        assert!(host.post_overlay_message(OverlayMessage::Edit { enabled: false }));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2))
                 .expect("edit off ack"),
@@ -2057,7 +2330,7 @@ mod tests {
         assert!(!host.is_edit_mode());
 
         // Hide & close cleanly.
-        assert!(host.post_message(MSG_TEST_HIDE, 0, 0));
+        assert!(host.post_overlay_message(OverlayMessage::Hide));
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).expect("hide ack"),
             "hide"

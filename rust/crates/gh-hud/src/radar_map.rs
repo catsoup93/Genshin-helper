@@ -15,7 +15,8 @@
 
 use crate::fonts::{FontWeightRole, HudFonts, TextAlign, TextEffect, TextStyle};
 use crate::layered::{
-    LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost, query_monitor_bounds,
+    LayeredHandler, LayeredWindowConfig, LayeredWindowHost, OverlayMessage, OverlaySurface,
+    query_monitor_bounds,
 };
 use crate::nav_hud::{HoverFadeController, wrap_deg_signed};
 use cosmic_text::{Ellipsize, Wrap};
@@ -667,7 +668,7 @@ impl RadarUiState {
         }
     }
 
-    fn ensure_anim_timer(&mut self, ctx: &LayeredWindowCtx<'_>, want: bool) {
+    fn ensure_anim_timer(&mut self, ctx: &dyn OverlaySurface, want: bool) {
         if want && !self.anim_timer_active {
             ctx.set_timer(TIMER_ID_RADAR_ANIM, RADAR_ANIM_TICK_MS);
             self.anim_timer_active = true;
@@ -678,7 +679,7 @@ impl RadarUiState {
         }
     }
 
-    fn ensure_lease_timer(&mut self, ctx: &LayeredWindowCtx<'_>, want: bool) {
+    fn ensure_lease_timer(&mut self, ctx: &dyn OverlaySurface, want: bool) {
         if want && !self.lease_timer_active {
             ctx.set_timer(TIMER_ID_RADAR_LEASE, RADAR_LEASE_CHECK_MS);
             self.lease_timer_active = true;
@@ -688,14 +689,14 @@ impl RadarUiState {
         }
     }
 
-    fn hide_clean(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn hide_clean(&mut self, ctx: &mut dyn OverlaySurface) {
         self.ensure_anim_timer(ctx, false);
         self.ensure_lease_timer(ctx, false);
         self.live_interaction_rect = None;
         ctx.hide();
     }
 
-    fn step_and_render(&mut self, ctx: &mut LayeredWindowCtx<'_>, force_redraw: bool) {
+    fn step_and_render(&mut self, ctx: &mut dyn OverlaySurface, force_redraw: bool) {
         let (scene_opt, edit_mode, rel_rect, zoom, base_opacity, want_cap, last_at) = {
             let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             (
@@ -1716,40 +1717,33 @@ impl RadarUiState {
 }
 
 impl LayeredHandler for RadarUiState {
-    fn on_app_message(
-        &mut self,
-        ctx: &mut LayeredWindowCtx<'_>,
-        msg: u32,
-        wparam: usize,
-        _lparam: isize,
-    ) -> Option<isize> {
+    fn on_app_message(&mut self, ctx: &mut dyn OverlaySurface, msg: OverlayMessage) -> bool {
         match msg {
-            WM_APP_RADAR_UPDATE | WM_APP_RADAR_ASSET_READY => {
+            OverlayMessage::Update | OverlayMessage::AssetReady => {
                 self.step_and_render(ctx, true);
-                Some(0)
+                true
             }
-            WM_APP_RADAR_HIDE => {
+            OverlayMessage::Hide => {
                 self.hide_clean(ctx);
-                Some(0)
+                true
             }
-            WM_APP_RADAR_EDIT => {
-                let want = wparam != 0;
+            OverlayMessage::Edit { enabled } => {
                 {
                     let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                    g.edit_mode = want;
+                    g.edit_mode = enabled;
                 }
-                ctx.set_edit_mode(want);
-                if !want {
+                ctx.set_edit_mode(enabled);
+                if !enabled {
                     self.live_interaction_rect = None;
                 }
                 self.step_and_render(ctx, true);
-                Some(0)
+                true
             }
-            _ => None,
+            _ => false,
         }
     }
 
-    fn on_timer(&mut self, ctx: &mut LayeredWindowCtx<'_>, timer_id: usize) {
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
         if timer_id == TIMER_ID_RADAR_ANIM {
             self.step_and_render(ctx, false);
         } else if timer_id == TIMER_ID_RADAR_LEASE {
@@ -1767,18 +1761,18 @@ impl LayeredHandler for RadarUiState {
         }
     }
 
-    fn on_moving(&mut self, ctx: &mut LayeredWindowCtx<'_>, window_rect: RectI32) {
+    fn on_moving(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
         self.live_interaction_rect = Some(window_rect);
         self.last_presented_rect = Some(window_rect);
         let _ = ctx.present_position(window_rect.x, window_rect.y, self.last_effective_alpha);
     }
 
-    fn on_sizing(&mut self, ctx: &mut LayeredWindowCtx<'_>, window_rect: RectI32) {
+    fn on_sizing(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
         self.live_interaction_rect = Some(window_rect);
         self.step_and_render(ctx, true);
     }
 
-    fn on_drag_end(&mut self, ctx: &mut LayeredWindowCtx<'_>, window_rect: RectI32) {
+    fn on_drag_end(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
         self.live_interaction_rect = None;
         if window_rect.width > 0 && window_rect.height > 0 {
             self.persist_layout(Some(window_rect));
@@ -1786,7 +1780,7 @@ impl LayeredHandler for RadarUiState {
         self.step_and_render(ctx, true);
     }
 
-    fn on_wheel(&mut self, ctx: &mut LayeredWindowCtx<'_>, delta: i16, ctrl_held: bool) {
+    fn on_wheel(&mut self, ctx: &mut dyn OverlaySurface, delta: i16, ctrl_held: bool) {
         if delta == 0 {
             return;
         }
@@ -1809,7 +1803,7 @@ impl LayeredHandler for RadarUiState {
         self.step_and_render(ctx, true);
     }
 
-    fn on_destroy(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
         self.ensure_anim_timer(ctx, false);
         self.ensure_lease_timer(ctx, false);
         self.pixmap = None;
@@ -1907,7 +1901,7 @@ impl RadarMapController {
                             if let Some(pm) = decoded {
                                 b.tiles.insert((mid, z, tx, ty), pm);
                                 drop(b);
-                                let _ = host_dec.post_message(WM_APP_RADAR_ASSET_READY, 0, 0);
+                                let _ = host_dec.post_overlay_message(OverlayMessage::AssetReady);
                             }
                         }
                         DecodeReq::Icon(mid, lid, req_gen) => {
@@ -1920,7 +1914,7 @@ impl RadarMapController {
                                 b.icon_miss_gen.remove(&(mid, lid));
                                 b.icons.insert((mid, lid), pm);
                                 drop(b);
-                                let _ = host_dec.post_message(WM_APP_RADAR_ASSET_READY, 0, 0);
+                                let _ = host_dec.post_overlay_message(OverlayMessage::AssetReady);
                             } else {
                                 b.icon_miss_gen.insert((mid, lid), req_gen);
                             }
@@ -1935,7 +1929,7 @@ impl RadarMapController {
                                 b.ui_miss_gen.remove(&kind);
                                 b.ui_sprites.insert(kind, pm);
                                 drop(b);
-                                let _ = host_dec.post_message(WM_APP_RADAR_ASSET_READY, 0, 0);
+                                let _ = host_dec.post_overlay_message(OverlayMessage::AssetReady);
                             } else {
                                 b.ui_miss_gen.insert(kind, req_gen);
                             }
@@ -1949,7 +1943,7 @@ impl RadarMapController {
                             if let Some(pm) = decoded {
                                 b.ug.insert((mid, gid, fid), pm);
                                 drop(b);
-                                let _ = host_dec.post_message(WM_APP_RADAR_ASSET_READY, 0, 0);
+                                let _ = host_dec.post_overlay_message(OverlayMessage::AssetReady);
                             }
                         }
                     }
@@ -2006,7 +2000,7 @@ impl RadarMapController {
             g.scene = Some(scene);
             g.last_scene_at = Some(Instant::now());
         }
-        let _ = self.host.post_message(WM_APP_RADAR_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn hide(&self) {
@@ -2018,7 +2012,7 @@ impl RadarMapController {
             g.last_scene_at = None;
         }
         if self.host.is_thread_running() {
-            let _ = self.host.post_message(WM_APP_RADAR_HIDE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Hide);
         }
     }
 
@@ -2033,7 +2027,7 @@ impl RadarMapController {
         if self.host.is_thread_running() {
             let _ = self
                 .host
-                .post_message(WM_APP_RADAR_EDIT, usize::from(enabled), 0);
+                .post_overlay_message(OverlayMessage::Edit { enabled });
         }
     }
 
@@ -2048,7 +2042,7 @@ impl RadarMapController {
             g.opacity = opacity.clamp(RADAR_OPACITY_MIN, RADAR_OPACITY_MAX);
         }
         if self.host.is_thread_running() {
-            let _ = self.host.post_message(WM_APP_RADAR_UPDATE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Update);
         }
     }
 
@@ -2061,7 +2055,7 @@ impl RadarMapController {
             g.capture_visible = visible;
         }
         if self.host.is_thread_running() {
-            let _ = self.host.post_message(WM_APP_RADAR_UPDATE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Update);
         }
     }
 

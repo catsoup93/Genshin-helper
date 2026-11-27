@@ -4,7 +4,8 @@
 
 use crate::fonts::{FontWeightRole, HudFonts, TextAlign, TextEffect, TextStyle};
 use crate::layered::{
-    LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost, WDA_REFRESH_MS,
+    LayeredHandler, LayeredWindowConfig, LayeredWindowHost, OverlayMessage, OverlaySurface,
+    WDA_REFRESH_MS,
 };
 use crate::toast::build_rounded_rect_path;
 use crate::{HudError, HudResult};
@@ -29,7 +30,7 @@ use tiny_skia::{
     PixmapMut, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
 };
 use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetCursorPos, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WM_APP};
 
 // ---------------------------------------------------------------------------
 // Public Constants
@@ -4004,7 +4005,7 @@ impl NavHandler {
 
     fn update_hover_fade(
         &mut self,
-        ctx: &LayeredWindowCtx<'_>,
+        ctx: &dyn OverlaySurface,
         suppressed: bool,
         allow_step: bool,
     ) -> bool {
@@ -4018,7 +4019,7 @@ impl NavHandler {
         self.hover_fade.tick(hovered, false).is_some()
     }
 
-    fn stop_guide_anim(&mut self, ctx: &LayeredWindowCtx<'_>) {
+    fn stop_guide_anim(&mut self, ctx: &dyn OverlaySurface) {
         if self.anim_timer_active {
             ctx.kill_timer(TIMER_GUIDE_ANIM);
             self.anim_timer_active = false;
@@ -4028,7 +4029,7 @@ impl NavHandler {
         self.renderer.reset_anim_player();
     }
 
-    fn arm_guide_anim_timer(&mut self, ctx: &LayeredWindowCtx<'_>, delay_ms: u32) {
+    fn arm_guide_anim_timer(&mut self, ctx: &dyn OverlaySurface, delay_ms: u32) {
         let clamped = delay_ms.clamp(10, MAX_ANIM_FRAME_DELAY_MS);
         ctx.set_timer(TIMER_GUIDE_ANIM, clamped);
         self.anim_timer_active = true;
@@ -4036,7 +4037,7 @@ impl NavHandler {
 
     fn sync_guide_anim(
         &mut self,
-        ctx: &LayeredWindowCtx<'_>,
+        ctx: &dyn OverlaySurface,
         now: Instant,
         guide_open: bool,
         guidance: &NavGuidance,
@@ -4110,7 +4111,7 @@ impl NavHandler {
         self.anim_frame_index
     }
 
-    fn render_tick(&mut self, ctx: &mut LayeredWindowCtx<'_>, force: bool, from_render_timer: bool) {
+    fn render_tick(&mut self, ctx: &mut dyn OverlaySurface, force: bool, from_render_timer: bool) {
         let now = Instant::now();
         let now_s = self.origin.elapsed().as_secs_f64();
 
@@ -4388,19 +4389,13 @@ impl NavHandler {
 }
 
 impl LayeredHandler for NavHandler {
-    fn on_app_message(
-        &mut self,
-        ctx: &mut LayeredWindowCtx<'_>,
-        msg: u32,
-        _wparam: usize,
-        _lparam: isize,
-    ) -> Option<isize> {
+    fn on_app_message(&mut self, ctx: &mut dyn OverlaySurface, msg: OverlayMessage) -> bool {
         match msg {
-            WM_APP_UPDATE => {
+            OverlayMessage::Update => {
                 self.render_tick(ctx, true, false);
-                Some(0)
+                true
             }
-            WM_APP_EDIT => {
+            OverlayMessage::Edit { .. } => {
                 let edit = self
                     .shared
                     .lock()
@@ -4408,11 +4403,11 @@ impl LayeredHandler for NavHandler {
                     .edit_mode;
                 ctx.set_edit_mode(edit);
                 self.render_tick(ctx, true, false);
-                Some(0)
+                true
             }
-            WM_APP_HIDE => {
+            OverlayMessage::Hide => {
                 if ctx.is_edit_mode() {
-                    return Some(0);
+                    return true;
                 }
                 if self.render_timer_active {
                     ctx.kill_timer(TIMER_RENDER);
@@ -4425,25 +4420,22 @@ impl LayeredHandler for NavHandler {
                 self.hover_fade.reset();
                 self.last_hud_screen_rect = None;
                 self.last_uploaded_sig = None;
-                Some(0)
+                true
             }
-            WM_APP_CLOSE => {
+            OverlayMessage::Close => {
                 if self.render_timer_active {
                     ctx.kill_timer(TIMER_RENDER);
                     self.render_timer_active = false;
                 }
                 self.stop_guide_anim(ctx);
-                // SAFETY: Valid HWND on owning UI thread.
-                unsafe {
-                    let _ = DestroyWindow(ctx.hwnd());
-                }
-                Some(0)
+                ctx.destroy_window();
+                true
             }
-            _ => None,
+            _ => false,
         }
     }
 
-    fn on_timer(&mut self, ctx: &mut LayeredWindowCtx<'_>, timer_id: usize) {
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
         if timer_id == TIMER_RENDER {
             self.render_tick(ctx, false, true);
         } else if timer_id == TIMER_GUIDE_ANIM {
@@ -4451,7 +4443,7 @@ impl LayeredHandler for NavHandler {
         }
     }
 
-    fn on_drag_end(&mut self, ctx: &mut LayeredWindowCtx<'_>, window_rect: RectI32) {
+    fn on_drag_end(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
         let (ox, oy) = ctx.screen_offset();
         let adj = RectI32 {
             x: window_rect.x - ox,
@@ -4479,7 +4471,7 @@ impl LayeredHandler for NavHandler {
         self.render_tick(ctx, true, false);
     }
 
-    fn on_destroy(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
         if self.render_timer_active {
             ctx.kill_timer(TIMER_RENDER);
             self.render_timer_active = false;
@@ -4578,7 +4570,7 @@ impl NavMiniHud {
         g.resolver_version += 1;
         g.force_invalidate = true;
         drop(g);
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn set_auto_fade_enabled(&self, enabled: bool) {
@@ -4586,7 +4578,7 @@ impl NavMiniHud {
             let mut g = self.shared.lock().expect("nav hud shared lock poisoned");
             g.auto_fade_enabled = enabled;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn is_auto_fade_enabled(&self) -> bool {
@@ -4758,7 +4750,7 @@ impl NavMiniHud {
             g.state_version += 1;
             g.force_invalidate = true;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
         norm
     }
 
@@ -4771,7 +4763,7 @@ impl NavMiniHud {
             }
             g.state_version += 1;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn set_custom_position(&self, custom_pos: Option<[f64; 2]>) {
@@ -4780,7 +4772,7 @@ impl NavMiniHud {
             g.custom_pos = norm_custom_pos(custom_pos);
             g.state_version += 1;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn set_gamepad_mode(&self, enabled: bool) {
@@ -4796,7 +4788,7 @@ impl NavMiniHud {
             g.state_version += 1;
             g.force_invalidate = true;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn invalidate_render(&self) {
@@ -4805,7 +4797,7 @@ impl NavMiniHud {
             g.state_version += 1;
             g.force_invalidate = true;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn set_hotkey_labels(
@@ -4890,7 +4882,7 @@ impl NavMiniHud {
                 .lock()
                 .expect("nav hud shared lock poisoned")
                 .state_version += 1;
-            let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Update);
         }
         ok
     }
@@ -4915,7 +4907,7 @@ impl NavMiniHud {
             }
             g.state_version += 1;
         }
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
     }
 
     pub fn set_guide_open(&self, opened: bool, zoomed: Option<bool>) -> bool {
@@ -4935,7 +4927,7 @@ impl NavMiniHud {
             g.force_invalidate = true;
             g.guide_open
         };
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
         res
     }
 
@@ -4972,7 +4964,7 @@ impl NavMiniHud {
             g.force_invalidate = true;
             g.guide_open
         };
-        let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Update);
         opened
     }
 
@@ -4988,7 +4980,7 @@ impl NavMiniHud {
             }
         };
         if changed {
-            let _ = self.host.post_message(WM_APP_UPDATE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Update);
         }
     }
 
@@ -5003,7 +4995,7 @@ impl NavMiniHud {
             g.state_version += 1;
             g.edit_mode
         };
-        let _ = self.host.post_message(WM_APP_EDIT, 0, 0);
+        let _ = self.host.post_overlay_message(OverlayMessage::Edit { enabled });
         state
     }
 
@@ -5062,7 +5054,7 @@ impl NavMiniHud {
             g.want_visible = true;
             g.state_version += 1;
         }
-        self.host.post_message(WM_APP_UPDATE, 0, 0)
+        self.host.post_overlay_message(OverlayMessage::Update)
     }
 
     pub fn set_window_rect(&self, window_rect: Option<RectI32>) {
@@ -5080,7 +5072,7 @@ impl NavMiniHud {
             g.want_visible = false;
             g.guide_zoomed = false;
         }
-        self.host.post_message(WM_APP_HIDE, 0, 0)
+        self.host.post_overlay_message(OverlayMessage::Hide)
     }
 
     pub fn close(&self) {

@@ -6,7 +6,7 @@
 
 use crate::fonts::{FontWeightRole, HudFonts, TextAlign, TextEffect, TextStyle};
 use crate::layered::{
-    LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost,
+    LayeredHandler, LayeredWindowConfig, LayeredWindowHost, OverlayMessage, OverlaySurface,
 };
 use crate::{HudError, HudResult};
 use cosmic_text::{Ellipsize, Wrap};
@@ -503,7 +503,7 @@ struct ToastHandler {
 }
 
 impl ToastHandler {
-    fn handle_show(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn handle_show(&mut self, ctx: &mut dyn OverlaySurface) {
         let req_opt = {
             let guard = self.pending.lock().expect("toast state lock poisoned");
             guard.active_request().cloned()
@@ -546,22 +546,16 @@ impl ToastHandler {
 }
 
 impl LayeredHandler for ToastHandler {
-    fn on_app_message(
-        &mut self,
-        ctx: &mut LayeredWindowCtx<'_>,
-        msg: u32,
-        _wparam: usize,
-        _lparam: isize,
-    ) -> Option<isize> {
-        if msg == WM_APP_SHOW {
+    fn on_app_message(&mut self, ctx: &mut dyn OverlaySurface, msg: OverlayMessage) -> bool {
+        if msg == OverlayMessage::Show {
             self.handle_show(ctx);
-            Some(0)
+            true
         } else {
-            None
+            false
         }
     }
 
-    fn on_timer(&mut self, ctx: &mut LayeredWindowCtx<'_>, timer_id: usize) {
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
         if timer_id == TIMER_WAIT {
             ctx.kill_timer(TIMER_WAIT);
             ctx.set_timer(TIMER_FADE, TOAST_FADE_TICK_MS);
@@ -588,7 +582,7 @@ impl LayeredHandler for ToastHandler {
         }
     }
 
-    fn on_destroy(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
         ctx.kill_timer(TIMER_WAIT);
         ctx.kill_timer(TIMER_FADE);
     }
@@ -640,11 +634,11 @@ impl HudToastOverlay {
             return false;
         };
 
-        let seq = {
+        {
             let mut guard = self.pending.lock().expect("toast state lock poisoned");
-            guard.push(title, subtitle, kind, duration_ms, anchor_rect)
-        };
-        self.host.post_message(WM_APP_SHOW, seq as usize, 0)
+            guard.push(title, subtitle, kind, duration_ms, anchor_rect);
+        }
+        self.host.post_overlay_message(OverlayMessage::Show)
     }
 
     pub fn is_thread_spawned(&self) -> bool {

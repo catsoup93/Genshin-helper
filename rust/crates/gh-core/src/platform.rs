@@ -218,3 +218,170 @@ pub trait HotkeyBackend: Send + Sync {
     /// Returns the human-readable display form for an action's current binding.
     fn get_display_name(&self, action: &str) -> String;
 }
+
+/// Opaque overlay window handle.
+pub type OverlayId = isize;
+
+/// Result of an overlay surface operation. The backend owns the platform error text.
+pub type OverlayResult<T> = Result<T, String>;
+
+/// Typed controller-to-overlay messages. Replaces raw `u32` / `wparam` / `lparam`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayMessage {
+    /// Show using the controller's already-published state.
+    Show,
+    /// Re-render from the controller's already-published state.
+    Update,
+    /// Hide without destroying the surface.
+    Hide,
+    /// Request window destruction.
+    Close,
+    /// Enter or leave edit mode.
+    Edit { enabled: bool },
+    /// A decoded radar/guide asset is ready.
+    AssetReady,
+}
+
+/// Platform-neutral overlay window configuration.
+#[derive(Debug, Clone)]
+pub struct OverlayConfig {
+    pub class_prefix: &'static str,
+    pub window_title: &'static str,
+    pub thread_name: &'static str,
+    pub screen_offset: (i32, i32),
+
+    /// `None` = backend has no capture-affinity concept (Linux no-op).
+    /// Windows maps `None` to its existing `enable_wda = true` default.
+    pub enable_wda: Option<bool>,
+
+    /// `None` = backend default. Windows maps `None` to its existing
+    /// `initial_capture_visible = false` default.
+    pub initial_capture_visible: Option<bool>,
+
+    pub wda_refresh_ms: u32,
+    pub resizable: bool,
+    pub clamp_to_monitor: bool,
+    pub min_size: (i32, i32),
+    pub max_size: (i32, i32),
+    pub resize_border_px: i32,
+}
+
+/// UI-thread surface operations. Native handles stay inside the platform backend.
+pub trait OverlaySurface {
+    fn window_id(&self) -> OverlayId;
+
+    fn is_visible(&self) -> bool;
+    fn is_dragging(&self) -> bool;
+    fn is_edit_mode(&self) -> bool;
+    fn is_click_through(&self) -> bool;
+
+    fn surface_size(&self) -> (i32, i32);
+    fn surface_realloc_count(&self) -> usize;
+    fn screen_offset(&self) -> (i32, i32);
+
+    fn set_edit_mode(&mut self, enabled: bool);
+
+    /// No-op by default on backends without capture-affinity support.
+    fn set_capture_visible(&mut self, _visible: bool) {}
+
+    /// Callers pass premultiplied RGBA8 pixels; the backend converts them to its
+    /// native surface format (for example BGRA on Windows).
+    fn present_premultiplied_rgba(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        pm_rgba: &[u8],
+        global_alpha: u8,
+        keep_position: bool,
+    ) -> OverlayResult<()>;
+
+    /// Callers pass straight RGBA8 pixels; the backend converts them to its
+    /// native surface format and premultiplies if required.
+    fn present_straight_rgba(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        rgba: &[u8],
+        global_alpha: u8,
+        keep_position: bool,
+    ) -> OverlayResult<()>;
+
+    fn present_alpha(&mut self, global_alpha: u8) -> bool;
+    fn present_position(&mut self, x: i32, y: i32, global_alpha: u8) -> bool;
+
+    fn hide(&mut self);
+    fn hide_and_release_surface(&mut self);
+
+    fn set_timer(&self, id: usize, interval_ms: u32);
+    fn kill_timer(&self, id: usize);
+
+    fn destroy_window(&mut self);
+}
+
+/// Callbacks invoked on the backend's overlay/UI thread.
+pub trait OverlayHandler: Send + 'static {
+    /// Return `true` when handled; `false` delegates to the backend default.
+    fn on_app_message(
+        &mut self,
+        _ctx: &mut dyn OverlaySurface,
+        _msg: OverlayMessage,
+    ) -> bool {
+        false
+    }
+
+    fn on_timer(&mut self, _ctx: &mut dyn OverlaySurface, _timer_id: usize) {}
+
+    /// Called only while edit mode is active.
+    fn on_drag_start(&mut self, _ctx: &mut dyn OverlaySurface) {}
+
+    /// Called only during edit-mode direct movement.
+    fn on_moving(&mut self, _ctx: &mut dyn OverlaySurface, _window_rect: RectI32) {}
+
+    /// Called only during edit-mode resize.
+    fn on_sizing(&mut self, _ctx: &mut dyn OverlaySurface, _window_rect: RectI32) {}
+
+    /// Called only at the end of an edit-mode drag/resize.
+    fn on_drag_end(&mut self, _ctx: &mut dyn OverlaySurface, _window_rect: RectI32) {}
+
+    /// Called only while edit mode is active.
+    fn on_wheel(&mut self, _ctx: &mut dyn OverlaySurface, _delta: i16, _ctrl_held: bool) {}
+
+    fn on_destroy(&mut self, _ctx: &mut dyn OverlaySurface) {}
+}
+
+/// Overlay window host backend.
+pub trait OverlayBackend: Send + Sync {
+    fn ensure_started(
+        &self,
+        config: OverlayConfig,
+        handler: Box<dyn OverlayHandler>,
+    ) -> Option<OverlayId>;
+
+    fn post_message(&self, msg: OverlayMessage) -> bool;
+
+    /// No-op default: backends without capture-affinity support report success.
+    fn set_capture_visible(&self, _visible: bool) -> bool {
+        true
+    }
+
+    /// Default reports capture-visible; Windows overrides with its actual WDA state.
+    fn capture_visible(&self) -> bool {
+        true
+    }
+
+    fn raw_window_id(&self) -> Option<OverlayId>;
+    fn is_visible(&self) -> bool;
+    fn is_edit_mode(&self) -> bool;
+    fn is_thread_running(&self) -> bool;
+
+    fn set_screen_offset(&self, offset: (i32, i32));
+    fn screen_offset(&self) -> (i32, i32);
+    fn surface_size(&self) -> (i32, i32);
+    fn surface_realloc_count(&self) -> usize;
+
+    fn close(&self);
+}

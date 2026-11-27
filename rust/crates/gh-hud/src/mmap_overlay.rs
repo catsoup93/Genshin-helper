@@ -13,7 +13,9 @@
 //! [`LEASE_MS`] (also covers Alt+F4 and a stalled tracking loop).
 
 use crate::fonts::{FontWeightRole, HudFonts, TextAlign, TextEffect, TextStyle};
-use crate::layered::{LayeredHandler, LayeredWindowConfig, LayeredWindowCtx, LayeredWindowHost};
+use crate::layered::{
+    LayeredHandler, LayeredWindowConfig, LayeredWindowHost, OverlayMessage, OverlaySurface,
+};
 use cosmic_text::{Ellipsize, Wrap};
 use gh_core::frame::RectI32;
 use std::sync::{Arc, Mutex};
@@ -584,19 +586,21 @@ struct GuideHandler {
 }
 
 impl LayeredHandler for GuideHandler {
-    fn on_app_message(&mut self, ctx: &mut LayeredWindowCtx<'_>, msg: u32, _wparam: usize, _lparam: isize) -> Option<isize> {
-        if msg == WM_APP_MMAP_HIDE {
-            self.hide(ctx);
-            return Some(0);
+    fn on_app_message(&mut self, ctx: &mut dyn OverlaySurface, msg: OverlayMessage) -> bool {
+        match msg {
+            OverlayMessage::Hide => {
+                self.hide(ctx);
+                true
+            }
+            OverlayMessage::Update => {
+                self.render(ctx);
+                true
+            }
+            _ => false,
         }
-        if msg == WM_APP_MMAP_UPDATE {
-            self.render(ctx);
-            return Some(0);
-        }
-        None
     }
 
-    fn on_timer(&mut self, ctx: &mut LayeredWindowCtx<'_>, timer_id: usize) {
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
         if timer_id != TIMER_ID_MMAP_LEASE {
             return;
         }
@@ -613,7 +617,7 @@ impl LayeredHandler for GuideHandler {
         }
     }
 
-    fn on_destroy(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
         if self.lease_timer {
             ctx.kill_timer(TIMER_ID_MMAP_LEASE);
             self.lease_timer = false;
@@ -623,7 +627,7 @@ impl LayeredHandler for GuideHandler {
 }
 
 impl GuideHandler {
-    fn hide(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn hide(&mut self, ctx: &mut dyn OverlaySurface) {
         if self.lease_timer {
             ctx.kill_timer(TIMER_ID_MMAP_LEASE);
             self.lease_timer = false;
@@ -635,7 +639,7 @@ impl GuideHandler {
         self.pixmap = None;
     }
 
-    fn render(&mut self, ctx: &mut LayeredWindowCtx<'_>) {
+    fn render(&mut self, ctx: &mut dyn OverlaySurface) {
         let scene = {
             let g = self.shared.lock().expect("mmap overlay lock poisoned");
             if g.closed || lease_expired(g.last_update, Instant::now()) {
@@ -736,7 +740,7 @@ impl MMapOverlayController {
                 pixmap: None,
                 lease_timer: false,
             });
-            let _ = self.host.post_message(WM_APP_MMAP_UPDATE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Update);
         }
     }
 
@@ -747,7 +751,7 @@ impl MMapOverlayController {
             g.last_update = None;
         }
         if self.host.is_thread_running() {
-            let _ = self.host.post_message(WM_APP_MMAP_HIDE, 0, 0);
+            let _ = self.host.post_overlay_message(OverlayMessage::Hide);
         }
     }
 
