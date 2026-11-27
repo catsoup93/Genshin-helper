@@ -174,6 +174,7 @@ pub(super) fn run_wayland(
         last_frame: None,
         pending: None,
         configured: false,
+        configure_requested: false,
         visible: false,
         dragging: false,
         edit_mode: false,
@@ -714,6 +715,7 @@ impl LayerShellHandler for OverlayLoop {
             && surface.layer_surface == *layer
         {
             surface.configured = true;
+            surface.configure_requested = false;
             if let Some(output) = surface.output.as_ref()
                 && let Some(info) = self.output_state.info(output)
             {
@@ -970,6 +972,7 @@ struct WaylandSurface {
     last_frame: Option<FramePayload>,
     pending: Option<FramePayload>,
     configured: bool,
+    configure_requested: bool,
     visible: bool,
     dragging: bool,
     edit_mode: bool,
@@ -1250,6 +1253,11 @@ impl WaylandSurface {
     fn hide(&mut self) {
         self.wl_surface.attach(None, 0, 0);
         self.wl_surface.commit();
+        // Attaching a null buffer unmaps a layer surface and returns it to the
+        // unconfigured state. A later show must commit without a buffer and
+        // wait for a fresh configure before attaching the next frame.
+        self.configured = false;
+        self.configure_requested = false;
         self.visible = false;
         self.shared.visible.store(false, Ordering::Release);
     }
@@ -1452,6 +1460,12 @@ impl WaylandSurface {
         }
         self.pending = Some(frame);
         if !self.configured {
+            if !self.configure_requested {
+                // After hide/unmap, request a new configure with a bufferless
+                // commit. Attaching now would abort the Wayland connection.
+                self.wl_surface.commit();
+                self.configure_requested = true;
+            }
             return Ok(());
         }
         let more = self.flush_pending();
