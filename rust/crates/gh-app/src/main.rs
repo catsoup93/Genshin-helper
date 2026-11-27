@@ -329,6 +329,12 @@ async fn main() {
     let paths = AppPaths::resolve();
     let config_path = args.config.clone().unwrap_or_else(|| paths.config_path.clone());
     let mut cfg = AppConfig::load_or_create(&config_path);
+    tracing::info!(
+        target: "gh_app::startup",
+        "[Startup] Config: {} ({:?})",
+        config_path.display(),
+        paths.mode
+    );
     let disk_ports = (cfg.ws_port, cfg.lan_companion_port);
     let cli_port = args.port.filter(|&p| p > 0);
     let cli_lan_port = args.lan_port.filter(|&lp| lp > 0);
@@ -725,13 +731,26 @@ async fn main() {
     #[cfg(target_os = "linux")]
     crate::global_shortcuts::spawn(Arc::clone(&hotkey_mgr), stop_tx.subscribe());
     #[cfg(target_os = "linux")]
-    if cfg.linux_evdev_hotkeys {
-        crate::evdev_hotkeys::spawn(
-            Arc::clone(&hotkey_mgr),
-            Arc::clone(&window_query),
-            cfg.clone(),
-            stop_tx.subscribe(),
+    {
+        tracing::info!(
+            target: "gh_app::hotkeys",
+            "[Hotkeys] evdev: {} (require_focus={}, config={})",
+            if cfg.linux_evdev_hotkeys {
+                "enabled"
+            } else {
+                "disabled"
+            },
+            cfg.linux_evdev_require_focus,
+            config_path.display()
         );
+        if cfg.linux_evdev_hotkeys {
+            crate::evdev_hotkeys::spawn(
+                Arc::clone(&hotkey_mgr),
+                Arc::clone(&window_query),
+                cfg.clone(),
+                stop_tx.subscribe(),
+            );
+        }
     }
     state.refresh_nav_hud_labels();
 
