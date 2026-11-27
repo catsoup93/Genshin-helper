@@ -743,6 +743,7 @@ dependencies = [
  "image",
  "ndarray",
  "pipewire",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

@@ -986,6 +986,28 @@ impl UnifiedHotkeyManager {
             .ok()
             .and_then(|g| g.bindings.get(name).map(|b| b.suppress))
     }
+
+    /// Dispatches the registered callback for `name` without injecting input.
+    pub fn trigger(&self, name: &str) -> bool {
+        if !self.is_running.load(Ordering::Acquire) {
+            return false;
+        }
+        let callback = {
+            let Ok(inner) = self.inner.lock() else {
+                return false;
+            };
+            inner
+                .bindings
+                .get(name)
+                .filter(|binding| binding.enabled)
+                .map(|binding| Arc::clone(&binding.callback))
+        };
+        let Some(callback) = callback else {
+            return false;
+        };
+        self.shared.dispatch_callback(callback);
+        true
+    }
 }
 
 impl Drop for UnifiedHotkeyManager {
@@ -1011,6 +1033,10 @@ impl HotkeyBackend for UnifiedHotkeyManager {
             enabled,
             suppress_override,
         );
+    }
+
+    fn trigger(&self, action: &str) -> bool {
+        UnifiedHotkeyManager::trigger(self, action)
     }
 
     fn start(&self) -> bool {

@@ -1062,6 +1062,7 @@ fn build_router(inner: Arc<SyncInner>) -> Router {
         .route("/action_feedback", any(handle_action_feedback))
         .route("/tab_visibility", any(handle_tab_visibility))
         .route("/quick_switch", any(handle_quick_switch))
+        .route("/hotkey_action", any(handle_hotkey_action))
         .route("/shutdown", any(handle_shutdown))
         .route("/set_hotkey", any(handle_set_hotkey))
         .route("/set_hotkeys", any(handle_set_hotkey))
@@ -1231,7 +1232,7 @@ async fn handle_not_found() -> Response {
 }
 
 // ---------------------------------------------------------------------------
-// Route Handlers (27 logical routes / 28 URL paths)
+// Route Handlers (28 logical routes / 29 URL paths)
 // ---------------------------------------------------------------------------
 
 async fn handle_status(State(inner): State<Arc<SyncInner>>) -> Response {
@@ -1549,6 +1550,72 @@ async fn handle_quick_switch(State(inner): State<Arc<SyncInner>>) -> Response {
     }
 
     json_response(StatusCode::OK, &json!({"ok": true, "target": target}))
+}
+
+/// Triggers a registered hotkey action from a native loopback caller (CLI).
+///
+/// Browser-originated requests are rejected so a web page cannot fire game
+/// actions through the local server.
+async fn handle_hotkey_action(
+    State(inner): State<Arc<SyncInner>>,
+    ConnectInfo(PeerAddr(addr)): ConnectInfo<PeerAddr>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method != Method::POST || !addr.ip().is_loopback() || headers.contains_key(ORIGIN) {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "error": "Forbidden"}),
+        );
+    }
+
+    let req = parse_lenient_json_map(&body);
+    let action = json_str_trimmed(req.get("action")).to_ascii_lowercase();
+    if !HOTKEY_ACTIONS.contains(&action.as_str()) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({
+                "ok": false,
+                "error": format!("Unknown hotkey action {action:?}"),
+                "actions": HOTKEY_ACTIONS,
+            }),
+        );
+    }
+
+    let cb_opt = inner
+        .callbacks
+        .read()
+        .expect("callbacks lock poisoned")
+        .clone();
+    let Some(cb) = cb_opt else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"ok": false, "error": "callbacks are not ready"}),
+        );
+    };
+
+    let task_action = action.clone();
+    let result = tokio::task::spawn_blocking(move || cb.on_hotkey_action(&task_action)).await;
+    match result {
+        Ok(Ok(true)) => json_response(StatusCode::OK, &json!({"ok": true, "action": action})),
+        Ok(Ok(false)) => json_response(
+            StatusCode::CONFLICT,
+            &json!({
+                "ok": false,
+                "action": action,
+                "error": "action is unavailable (disabled or not registered)",
+            }),
+        ),
+        Ok(Err(err)) => json_response(
+            StatusCode::CONFLICT,
+            &json!({"ok": false, "action": action, "error": err.to_string()}),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "action": action, "error": format!("action task failed: {err}")}),
+        ),
+    }
 }
 
 async fn handle_shutdown(
@@ -5087,6 +5154,9 @@ mod tests {
         fn on_quick_switch(&self) -> CoreResult<String> {
             Ok("browser".to_owned())
         }
+        fn on_hotkey_action(&self, action: &str) -> CoreResult<bool> {
+            Ok(action == "sync")
+        }
         fn on_shutdown(&self) {}
         fn on_set_hotkeys(&self, _payload: &Value) -> CoreResult<Value> {
             Ok(json!({}))
@@ -5160,6 +5230,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ev["type"], "FOCUS_MAP_TAB");
+
+        srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hotkey_action_requires_native_loopback_and_dispatches_action() {
+        let srv = SyncServer::new(SyncServerConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            poll_timeout: Duration::from_millis(120),
+            callbacks: Some(Arc::new(MockQuickSwitchCb)),
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        let ok: Value = cli
+            .post(format!("{base}/hotkey_action"))
+            .json(&json!({"action": "sync"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ok, json!({"ok": true, "action": "sync"}));
+
+        let disabled = cli
+            .post(format!("{base}/hotkey_action"))
+            .json(&json!({"action": "radar_toggle"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disabled.status(), reqwest::StatusCode::CONFLICT);
+
+        let unknown = cli
+            .post(format!("{base}/hotkey_action"))
+            .json(&json!({"action": "not_an_action"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let get = cli
+            .get(format!("{base}/hotkey_action"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let browser = cli
+            .post(format!("{base}/hotkey_action"))
+            .header("Origin", "https://example.com")
+            .json(&json!({"action": "sync"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(browser.status(), reqwest::StatusCode::FORBIDDEN);
 
         srv.stop().await;
     }

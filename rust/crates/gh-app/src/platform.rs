@@ -52,7 +52,7 @@ pub fn hotkey_backend(
     _suppress_triggers: bool,
     _should_suppress: Option<HotkeySuppressFn>,
 ) -> Arc<dyn HotkeyBackend> {
-    Arc::new(UnixHotkeyBackend)
+    Arc::new(UnixHotkeyBackend::new())
 }
 
 #[cfg(target_os = "linux")]
@@ -186,40 +186,146 @@ impl WindowQuery for UnixWindowQuery {
 }
 
 #[cfg(unix)]
-struct UnixHotkeyBackend;
+#[derive(Default)]
+struct UnixHotkeyBinding {
+    hotkey: String,
+    callback: Option<gh_core::platform::HotkeyCallback>,
+    enabled: bool,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct UnixHotkeyState {
+    bindings: std::collections::BTreeMap<String, UnixHotkeyBinding>,
+    order: Vec<String>,
+    running: bool,
+}
+
+/// External-trigger hotkey backend for Linux/Wayland.
+///
+/// No OS hook is installed (compositor binds live outside the process). The
+/// registered callbacks are kept so `ctl`/GlobalShortcuts can invoke exactly the
+/// same action code without synthesizing input.
+#[cfg(unix)]
+struct UnixHotkeyBackend {
+    state: std::sync::Mutex<UnixHotkeyState>,
+}
+
+#[cfg(unix)]
+impl UnixHotkeyBackend {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(UnixHotkeyState::default()),
+        }
+    }
+}
 
 #[cfg(unix)]
 impl HotkeyBackend for UnixHotkeyBackend {
     fn register(
         &self,
-        _action: &str,
-        _hotkey: &str,
-        _callback: gh_core::platform::HotkeyCallback,
-        _enabled: bool,
+        action: &str,
+        hotkey: &str,
+        callback: gh_core::platform::HotkeyCallback,
+        enabled: bool,
         _suppress_override: Option<bool>,
     ) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if !state.bindings.contains_key(action) {
+            state.order.push(action.to_owned());
+        }
+        state.bindings.insert(
+            action.to_owned(),
+            UnixHotkeyBinding {
+                hotkey: hotkey.trim().to_ascii_lowercase(),
+                callback: Some(callback),
+                enabled,
+            },
+        );
+    }
+
+    fn trigger(&self, action: &str) -> bool {
+        let callback = {
+            let Ok(state) = self.state.lock() else {
+                return false;
+            };
+            if !state.running {
+                return false;
+            }
+            state
+                .bindings
+                .get(action)
+                .filter(|binding| binding.enabled)
+                .and_then(|binding| binding.callback.as_ref().map(Arc::clone))
+        };
+        let Some(callback) = callback else {
+            return false;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
+        true
     }
 
     fn start(&self) -> bool {
-        false
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        state.running = true;
+        true
     }
 
-    fn stop(&self) {}
+    fn stop(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.running = false;
+        }
+    }
 
-    fn set_enabled(&self, _action: &str, _enabled: bool) -> bool {
-        false
+    fn set_enabled(&self, action: &str, enabled: bool) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if let Some(binding) = state.bindings.get_mut(action) {
+            binding.enabled = enabled;
+            true
+        } else {
+            false
+        }
     }
 
     fn set_suppress_triggers(&self, _enabled: bool) {}
 
     fn set_should_suppress(&self, _callback: Option<HotkeySuppressFn>) {}
 
-    fn update_binding(&self, _action: &str, _hotkey: &str) -> bool {
-        false
+    fn update_binding(&self, action: &str, hotkey: &str) -> bool {
+        let hotkey = hotkey.trim().to_ascii_lowercase();
+        if hotkey.is_empty() {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        if let Some(binding) = state.bindings.get_mut(action) {
+            binding.hotkey = hotkey;
+            true
+        } else {
+            false
+        }
     }
 
     fn get_display_name(&self, action: &str) -> String {
-        gh_core::protocol::format_hotkey_display_name(action)
+        let Ok(state) = self.state.lock() else {
+            return "NONE".to_owned();
+        };
+        if let Some(binding) = state.bindings.get(action) {
+            return gh_core::protocol::format_hotkey_display_name(&binding.hotkey);
+        }
+        if let Some(first) = state.order.first()
+            && let Some(binding) = state.bindings.get(first)
+        {
+            return gh_core::protocol::format_hotkey_display_name(&binding.hotkey);
+        }
+        "NONE".to_owned()
     }
 }
 
@@ -679,5 +785,34 @@ mod tests {
         assert_eq!(info.rect.width, 3840);
         assert_eq!(info.rect.height, 2160);
         assert_eq!(info.rect.x, 1920);
+    }
+
+    #[test]
+    fn unix_hotkey_trigger_uses_registered_callback_and_respects_enabled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let manager = UnixHotkeyBackend::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+        manager.register(
+            "sync",
+            "alt+f11",
+            Arc::new(move || {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+            true,
+            None,
+        );
+
+        assert!(!manager.trigger("sync"));
+        assert!(manager.start());
+        assert!(manager.trigger("sync"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(manager.set_enabled("sync", false));
+        assert!(!manager.trigger("sync"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!manager.trigger("missing"));
+        manager.stop();
+        assert!(!manager.trigger("sync"));
     }
 }

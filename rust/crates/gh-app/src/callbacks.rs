@@ -255,6 +255,10 @@ impl ServerCallbacks for AppServerCallbacks {
         Ok(target.to_owned())
     }
 
+    fn on_hotkey_action(&self, action: &str) -> CoreResult<bool> {
+        Ok(self.state.hotkey_mgr.trigger(action))
+    }
+
     fn on_shutdown(&self) {
         let _ = self.state.stop_tx.send(true);
     }

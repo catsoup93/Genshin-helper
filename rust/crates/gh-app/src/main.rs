@@ -31,7 +31,7 @@ use crate::state::{
 };
 use crate::tracking_loop::run_tracking_loop;
 use crate::updater::AppUpdater;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use gh_core::assets::{EnsureDataOptions, REQUIRED_ASSETS, ensure_data_ready};
 use gh_core::config::AppConfig;
 use gh_core::i18n::{get_language, set_language, t};
@@ -81,6 +81,9 @@ use windows::core::{PCWSTR, w};
     about = "Genshin Impact Exploration & HoYoLAB Auto-Sync Tool"
 )]
 pub struct CliArgs {
+    #[command(subcommand)]
+    pub command: Option<CliCommand>,
+
     /// Disable Windows System Tray icon
     #[arg(long)]
     pub no_tray: bool,
@@ -125,6 +128,70 @@ pub struct CliArgs {
     /// Disable automatic UAC elevation prompt on startup
     #[arg(long)]
     pub no_elevate: bool,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CliCommand {
+    /// Trigger a hotkey action in the already-running app
+    Ctl {
+        /// Canonical action name (for example: sync, nav_mark, radar_toggle)
+        #[arg(value_name = "ACTION")]
+        action: Option<String>,
+
+        /// Print the canonical action names and exit
+        #[arg(long)]
+        list: bool,
+    },
+}
+
+/// Sends one canonical hotkey action to the running app's loopback HTTP server.
+///
+/// This is intentionally a small client: the app remains the owner of all
+/// action logic and callbacks. Nothing here touches the game process.
+async fn run_ctl(args: &CliArgs, action: Option<&str>, list: bool) -> Result<(), String> {
+    if list || action.is_none() {
+        println!("Canonical hotkey actions:");
+        for action in HOTKEY_ACTIONS {
+            println!("  {action}");
+        }
+        println!("\nUsage: GenshinHelper [--port N] [--config PATH] ctl <action>");
+        return Ok(());
+    }
+
+    let action = action.unwrap_or_default().trim().to_ascii_lowercase();
+    if !HOTKEY_ACTIONS.contains(&action.as_str()) {
+        return Err(format!(
+            "unknown action {action:?}; valid actions: {}",
+            HOTKEY_ACTIONS.join(", ")
+        ));
+    }
+
+    let paths = AppPaths::resolve();
+    let config_path = args.config.clone().unwrap_or_else(|| paths.config_path.clone());
+    let cfg = AppConfig::load_from_file(&config_path).unwrap_or_default();
+    let port = args.port.filter(|port| *port > 0).unwrap_or(cfg.ws_port);
+    let url = format!("http://{DEFAULT_SYNC_HOST}:{port}/hotkey_action");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|err| format!("could not build HTTP client: {err}"))?;
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "action": action }))
+        .send()
+        .await
+        .map_err(|err| format!("cannot reach {url} (is GenshinHelper running?): {err}"))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|err| format!("could not read response from {url}: {err}"))?;
+    if status.is_success() {
+        println!("{body}");
+        Ok(())
+    } else {
+        Err(format!("{status}: {body}"))
+    }
 }
 
 #[cfg_attr(unix, allow(dead_code))]
@@ -188,6 +255,16 @@ async fn main() {
         .try_init();
 
     let args = CliArgs::parse();
+
+    if let Some(CliCommand::Ctl { action, list }) = args.command.as_ref() {
+        match run_ctl(&args, action.as_deref(), *list).await {
+            Ok(()) => return,
+            Err(err) => {
+                eprintln!("[ctl] {err}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     #[cfg(windows)]
     {
@@ -902,6 +979,45 @@ mod tests {
         assert_eq!(full.config, Some(PathBuf::from("custom_cfg.json")));
         assert!(full.no_mutex);
         assert!(full.no_elevate);
+        assert!(def.command.is_none());
+    }
+
+    #[test]
+    fn cli_parses_ctl_subcommand_and_list() {
+        let ctl = CliArgs::try_parse_from(["GenshinHelper", "ctl", "sync"]).unwrap();
+        assert!(matches!(
+            ctl.command,
+            Some(CliCommand::Ctl {
+                action: Some(ref action),
+                list: false
+            }) if action == "sync"
+        ));
+
+        let list = CliArgs::try_parse_from(["GenshinHelper", "ctl", "--list"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Some(CliCommand::Ctl {
+                action: None,
+                list: true
+            })
+        ));
+
+        let port_before = CliArgs::try_parse_from([
+            "GenshinHelper",
+            "--port",
+            "9000",
+            "ctl",
+            "nav_mark",
+        ])
+        .unwrap();
+        assert_eq!(port_before.port, Some(9000));
+        assert!(matches!(
+            port_before.command,
+            Some(CliCommand::Ctl {
+                action: Some(ref action),
+                list: false
+            }) if action == "nav_mark"
+        ));
     }
 
     #[test]

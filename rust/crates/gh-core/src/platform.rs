@@ -197,6 +197,15 @@ pub trait HotkeyBackend: Send + Sync {
         suppress_override: Option<bool>,
     );
 
+    /// Invokes the callback registered for `action` without synthesizing any input.
+    ///
+    /// Returns `false` when the action is unknown, disabled, or the backend has
+    /// not started. External trigger paths (CLI/portal) use this so they run the
+    /// exact same callbacks as native hotkeys.
+    fn trigger(&self, _action: &str) -> bool {
+        false
+    }
+
     /// Starts listening. Returns false when the required OS hook cannot start.
     fn start(&self) -> bool;
 

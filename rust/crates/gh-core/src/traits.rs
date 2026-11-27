@@ -138,6 +138,12 @@ pub trait ServerCallbacks: Send + Sync {
     fn on_single_monitor_change(&self, enabled: bool) -> CoreResult<bool>;
     fn on_action_feedback(&self, payload: &Value) -> CoreResult<Value>;
     fn on_quick_switch(&self) -> CoreResult<String>;
+    /// Invokes a canonical hotkey action through the registered backend callback.
+    fn on_hotkey_action(&self, _action: &str) -> CoreResult<bool> {
+        Err(CoreError::Unimplemented(
+            "external hotkey actions are unavailable",
+        ))
+    }
     fn on_shutdown(&self);
     fn on_set_hotkeys(&self, payload: &Value) -> CoreResult<Value>;
     fn on_set_language(&self, lang: &str) -> CoreResult<Value>;
