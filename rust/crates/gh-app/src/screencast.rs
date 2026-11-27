@@ -919,6 +919,7 @@ fn save_restore_token(token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn bgrx_row(width: usize, row: u8) -> Vec<u8> {
         let mut data = Vec::new();
@@ -1011,5 +1012,53 @@ mod tests {
         assert_eq!(frame.height, 2);
         assert_eq!(frame.data[0], 15);
         assert!(state.crop(0, 0, 2, 2, false).is_none());
+    }
+
+    /// Manual end-to-end check for the portal + PipeWire pipeline.
+    ///
+    /// Run with a graphical session and a ScreenCast portal available:
+    ///
+    /// ```text
+    /// cargo test -p gh-app live_portal_capture -- --ignored --nocapture
+    /// ```
+    ///
+    /// Select the game window (preferred) or a monitor in the portal dialog.
+    /// The test waits up to 60 seconds for the first frame and prints the
+    /// negotiated status/size.
+    #[test]
+    #[ignore = "requires a graphical session with xdg-desktop-portal"]
+    fn live_portal_capture() {
+        let capture = PipeWireCapture::start();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut ready = None;
+        while Instant::now() < deadline {
+            if let Some((width, height)) = capture.stream_size()
+                && capture.capture_region(0, 0, 1, 1).is_some()
+            {
+                ready = Some((width, height));
+                break;
+            }
+            if !capture.session_open() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let Some((width, height)) = ready else {
+            let status = capture.window_capture_status();
+            capture.close();
+            panic!("no portal frame within 60s (status: {status})");
+        };
+        println!("portal stream: {width}x{height} ({})", capture.window_capture_status());
+
+        let w = width.min(64) as i32;
+        let h = height.min(64) as i32;
+        let frame = capture
+            .capture_region(0, 0, w, h)
+            .expect("crop from latest portal frame");
+        assert_eq!(frame.width, w as u32);
+        assert_eq!(frame.height, h as u32);
+        assert_eq!(frame.format, PixelFormat::Bgr8);
+        assert_eq!(frame.stride, w as usize * 3);
+        capture.close();
     }
 }
