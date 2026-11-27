@@ -1875,6 +1875,8 @@ impl RadarMapController {
             min_size: RADAR_MIN_SIZE,
             max_size: RADAR_MAX_SIZE,
             resize_border_px: 10,
+            #[cfg(unix)]
+            output_name: crate::layered::env_output_name(),
         }));
 
         let shared = Arc::new(Mutex::new(RadarShared {

@@ -62,6 +62,46 @@ const TARGET_FONT_FILES: [&str; 8] = [
     "seguisym.ttf",
 ];
 
+/// Linux/Nix fallback: `fontdb::load_system_fonts` only scans fixed FHS
+/// directories, which misses Nix profiles and fontconfig-only installs.
+#[cfg(unix)]
+fn load_unix_font_fallback(db: &mut fontdb::Database) -> bool {
+    if let Ok(output) = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", "sans-serif"])
+        .output()
+    {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !path.is_empty() && db.load_font_file(&path).is_ok() && !db.is_empty() {
+            return true;
+        }
+    }
+
+    let mut dirs: Vec<PathBuf> = vec![
+        PathBuf::from("/run/current-system/sw/share/fonts"),
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".nix-profile/share/fonts"));
+    }
+    if let Some(data_dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        for dir in std::env::split_paths(&data_dirs) {
+            dirs.push(dir.join("fonts"));
+        }
+    }
+    for dir in dirs {
+        if dir.is_dir() {
+            db.load_fonts_dir(&dir);
+            if !db.is_empty() {
+                return true;
+            }
+        }
+    }
+    !db.is_empty()
+}
+
 const MAX_SAFE_DRAW_COORD: f32 = 1.0e6;
 
 #[inline]
@@ -201,6 +241,10 @@ impl HudFonts {
         if db.is_empty() {
             db.load_system_fonts();
             used_system_fallback = true;
+            #[cfg(unix)]
+            if db.is_empty() {
+                load_unix_font_fallback(&mut db);
+            }
         }
 
         let mut loaded_families = HashSet::new();

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 const TOKEN_FILE: &str = "portal_screencast_token";
 const BPP: usize = 4;
+static MONITOR_SOURCE_WARNING: std::sync::Once = std::sync::Once::new();
 /// A producer that stops sending frames is treated as stalled rather than
 /// serving the last frame forever. Screen casts normally send at the negotiated
 /// framerate, so this only trips on a broken/paused producer.
@@ -105,6 +106,16 @@ impl PipeWireCapture {
             width: meta.width as i32,
             height: meta.height as i32,
         })
+    }
+
+    /// True when the selected portal source is a single window.
+    pub fn source_is_window(&self) -> bool {
+        self.shared.source_is_window()
+    }
+
+    /// Monitor rectangle in compositor logical coordinates for a monitor source.
+    pub fn monitor_rect(&self) -> Option<RectI32> {
+        self.shared.monitor_rect()
     }
 
     fn capture(&self, left: i32, top: i32, width: i32, height: i32, bgra: bool) -> Option<FrameBuf> {
@@ -197,6 +208,8 @@ struct CaptureState {
 struct StreamMeta {
     width: u32,
     height: u32,
+    logical_width: u32,
+    logical_height: u32,
     origin_x: i32,
     origin_y: i32,
     window: bool,
@@ -240,6 +253,27 @@ impl CaptureState {
             .and_then(|meta| meta.as_ref().map(|meta| meta.window))
             .unwrap_or(false);
         if window { "window" } else { "monitor" }
+    }
+
+    fn source_is_window(&self) -> bool {
+        self.meta
+            .lock()
+            .ok()
+            .and_then(|meta| meta.as_ref().map(|meta| meta.window))
+            .unwrap_or(false)
+    }
+
+    fn monitor_rect(&self) -> Option<RectI32> {
+        let guard = self.meta.lock().ok()?;
+        let meta = guard.as_ref().filter(|meta| !meta.window)?;
+        let width = meta.logical_width.max(1) as i32;
+        let height = meta.logical_height.max(1) as i32;
+        Some(RectI32 {
+            x: meta.origin_x,
+            y: meta.origin_y,
+            width,
+            height,
+        })
     }
 
     fn status(&self) -> String {
@@ -456,6 +490,14 @@ fn portal_thread(
         "portal({} {}x{})",
         handoff.source_label, handoff.meta.width, handoff.meta.height
     ));
+    if !handoff.meta.window {
+        MONITOR_SOURCE_WARNING.call_once(|| {
+            tracing::warn!(
+                target: "gh_app::capture",
+                "[Capture] source is a monitor; the HUD overlay will appear in the captured frame and may contaminate CV. Select a WINDOW source for clean overlay separation."
+            );
+        });
+    }
 
     let shared_pw = Arc::clone(&shared);
     let stop_pw = Arc::clone(&stop);
@@ -557,6 +599,8 @@ async fn open_portal() -> Result<PortalHandoff, String> {
         meta: StreamMeta {
             width,
             height,
+            logical_width: width,
+            logical_height: height,
             origin_x,
             origin_y,
             window,
@@ -712,19 +756,35 @@ fn run_pipewire(
 
             // Keep the portal's origin for MONITOR streams; a WINDOW stream
             // starts at the client-area origin.
-            let (origin, window) = user_data
+            let (origin, window, logical_width, logical_height) = user_data
                 .shared
                 .meta
                 .lock()
                 .ok()
                 .and_then(|meta| {
-                    meta.as_ref()
-                        .map(|meta| ((meta.origin_x, meta.origin_y), meta.window))
+                    meta.as_ref().map(|meta| {
+                        (
+                            (meta.origin_x, meta.origin_y),
+                            meta.window,
+                            meta.logical_width,
+                            meta.logical_height,
+                        )
+                    })
                 })
-                .unwrap_or(((0, 0), false));
+                .unwrap_or(((0, 0), false, 0, 0));
             user_data.shared.set_meta(StreamMeta {
                 width,
                 height,
+                logical_width: if logical_width > 0 {
+                    logical_width
+                } else {
+                    width
+                },
+                logical_height: if logical_height > 0 {
+                    logical_height
+                } else {
+                    height
+                },
                 origin_x: origin.0,
                 origin_y: origin.1,
                 window,
@@ -1075,6 +1135,8 @@ mod tests {
         state.set_meta(StreamMeta {
             width: 4,
             height: 4,
+            logical_width: 4,
+            logical_height: 4,
             origin_x: 100,
             origin_y: 50,
             window: false,

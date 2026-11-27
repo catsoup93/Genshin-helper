@@ -144,6 +144,10 @@ pub trait ServerCallbacks: Send + Sync {
             "external hotkey actions are unavailable",
         ))
     }
+    /// Debug-only overlay toast trigger; not a hotkey action.
+    fn on_debug_toast(&self, _payload: &Value) -> CoreResult<Value> {
+        Err(CoreError::Unimplemented("debug toast is unavailable"))
+    }
     fn on_shutdown(&self);
     fn on_set_hotkeys(&self, payload: &Value) -> CoreResult<Value>;
     fn on_set_language(&self, lang: &str) -> CoreResult<Value>;

@@ -4,6 +4,8 @@
 //! module names the concrete platform types.
 
 use gh_core::platform::{CaptureBackend, HotkeyBackend, HotkeySuppressFn, WindowQuery};
+#[cfg(target_os = "linux")]
+use gh_core::platform::GameDisplayInfo;
 use std::sync::Arc;
 
 #[cfg(windows)]
@@ -118,6 +120,28 @@ impl WindowQuery for LinuxWindowQuery {
 
     fn monitor_count(&self) -> usize {
         1
+    }
+
+    fn game_display_info(&self) -> Option<GameDisplayInfo> {
+        if !self.capture.is_delivering() {
+            return None;
+        }
+        let rect = self.capture.stream_rect()?;
+        let source_is_window = self.capture.source_is_window();
+        Some(GameDisplayInfo {
+            game_rect: if source_is_window {
+                gh_core::frame::RectI32 {
+                    x: 0,
+                    y: 0,
+                    width: rect.width,
+                    height: rect.height,
+                }
+            } else {
+                rect
+            },
+            monitor_rect: self.capture.monitor_rect(),
+            source_is_window,
+        })
     }
 }
 

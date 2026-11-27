@@ -147,6 +147,22 @@ pub trait CaptureBackend: Send + Sync {
     fn close(&self);
 }
 
+/// Game-window and monitor geometry used to place Linux layer-shell overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameDisplayInfo {
+    /// Game/client rectangle in capture pixels.
+    ///
+    /// For a WINDOW stream this is 0-based. For a MONITOR stream the origin is
+    /// the monitor's compositor-space origin, matching the existing
+    /// `capture_region` coordinate convention.
+    pub game_rect: RectI32,
+    /// Monitor rectangle in compositor logical coordinates, when known.
+    pub monitor_rect: Option<RectI32>,
+    /// True when the portal source is a single window, so the overlay is not
+    /// part of the captured surface.
+    pub source_is_window: bool,
+}
+
 /// Read-only game/browser window and pointer queries used by capture orchestration.
 pub trait WindowQuery: Send + Sync {
     /// Finds the first visible game window matching `titles`.
@@ -172,6 +188,13 @@ pub trait WindowQuery: Send + Sync {
 
     /// Number of active monitors.
     fn monitor_count(&self) -> usize;
+
+    /// Game-window and monitor geometry for Linux overlay placement.
+    ///
+    /// Backends without a Linux overlay keep the default `None`.
+    fn game_display_info(&self) -> Option<GameDisplayInfo> {
+        None
+    }
 }
 
 /// Callback invoked when a registered hotkey fires.
@@ -362,6 +385,44 @@ pub trait OverlayHandler: Send + 'static {
     fn on_wheel(&mut self, _ctx: &mut dyn OverlaySurface, _delta: i16, _ctrl_held: bool) {}
 
     fn on_destroy(&mut self, _ctx: &mut dyn OverlaySurface) {}
+}
+
+impl<T: OverlayHandler + ?Sized> OverlayHandler for Box<T> {
+    fn on_app_message(
+        &mut self,
+        ctx: &mut dyn OverlaySurface,
+        msg: OverlayMessage,
+    ) -> bool {
+        (**self).on_app_message(ctx, msg)
+    }
+
+    fn on_timer(&mut self, ctx: &mut dyn OverlaySurface, timer_id: usize) {
+        (**self).on_timer(ctx, timer_id);
+    }
+
+    fn on_drag_start(&mut self, ctx: &mut dyn OverlaySurface) {
+        (**self).on_drag_start(ctx);
+    }
+
+    fn on_moving(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        (**self).on_moving(ctx, window_rect);
+    }
+
+    fn on_sizing(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        (**self).on_sizing(ctx, window_rect);
+    }
+
+    fn on_drag_end(&mut self, ctx: &mut dyn OverlaySurface, window_rect: RectI32) {
+        (**self).on_drag_end(ctx, window_rect);
+    }
+
+    fn on_wheel(&mut self, ctx: &mut dyn OverlaySurface, delta: i16, ctrl_held: bool) {
+        (**self).on_wheel(ctx, delta, ctrl_held);
+    }
+
+    fn on_destroy(&mut self, ctx: &mut dyn OverlaySurface) {
+        (**self).on_destroy(ctx);
+    }
 }
 
 /// Overlay window host backend.

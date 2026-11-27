@@ -120,6 +120,58 @@ These defaults are used as the portal's `preferred_trigger` where the desktop
 supports it. On compositors that do not manage portal binds, the CLI binds below
 are the fallback. The labels are also used inside the app's HUD text.
 
+## Layer-shell overlay
+
+The HUD/toast overlay uses `wlr-layer-shell` on `Layer::Overlay` with namespace
+`genshin-helper`. It is a separate passive surface:
+
+- empty input region outside edit mode → clicks pass through;
+- keyboard interactivity is always `None` → it never takes keyboard focus;
+- edit mode (radar/nav only) temporarily accepts pointer events for drag/resize.
+
+Placement is relative to the game window's monitor from the Linux
+`WindowQuery` geometry, with the game window's origin as zero offset
+(fullscreen). `GH_OVERLAY_OUTPUT=<output-name>` overrides the target output.
+The toast debug action is:
+
+```bash
+GenshinHelper ctl toast
+```
+
+It uses a native-loopback, `POST`-only `/debug_toast` endpoint that rejects any
+`Origin` header and is intentionally not part of `HOTKEY_ACTIONS`.
+
+If the ScreenCast source is a **monitor**, the overlay can appear in the
+captured frame and contaminate CV; the app logs one startup warning. Prefer a
+WINDOW source. On Hyprland you can also add the optional `no_screen_share` rule
+below.
+
+### Hyprland layer rules (Hyprland 0.56+ Lua config)
+
+```lua
+hl.layer_rule({
+  match = { namespace = "genshin-helper" },
+  no_anim = true,
+  blur = false,
+})
+```
+
+Optional, to keep the overlay out of screen sharing/capture:
+
+```lua
+hl.layer_rule({
+  match = { namespace = "genshin-helper" },
+  no_screen_share = true,
+})
+```
+
+Classic 0.53+ hyprlang syntax:
+
+```conf
+layerrule = no_anim on, match:namespace genshin-helper
+layerrule = blur off, match:namespace genshin-helper
+```
+
 ## Hyprland
 
 Add to `~/.config/hypr/hyprland.conf` (use `bind`, not `bindr`/`bindl`, and an

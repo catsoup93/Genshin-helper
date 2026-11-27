@@ -21,7 +21,7 @@ fn screen_dimensions() -> (i32, i32) {
 
 #[cfg(unix)]
 fn screen_dimensions() -> (i32, i32) {
-    (1920, 1080)
+    crate::layered::screen_dimensions()
 }
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;

@@ -14,6 +14,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+calloop.workspace = true
+tracing.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 gh-win32.workspace = true
 

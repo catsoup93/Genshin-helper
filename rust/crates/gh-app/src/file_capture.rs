@@ -6,7 +6,7 @@
 
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::platform::{
-    CaptureBackend, WindowCaptureOutcome, WindowId, WindowInfo, WindowQuery,
+    CaptureBackend, GameDisplayInfo, WindowCaptureOutcome, WindowId, WindowInfo, WindowQuery,
 };
 use std::io::Read;
 use std::path::Path;
@@ -244,6 +244,19 @@ impl WindowQuery for FileWindowQuery {
 
     fn monitor_count(&self) -> usize {
         1
+    }
+
+    fn game_display_info(&self) -> Option<GameDisplayInfo> {
+        Some(GameDisplayInfo {
+            game_rect: RectI32 {
+                x: 0,
+                y: 0,
+                width: self.width as i32,
+                height: self.height as i32,
+            },
+            monitor_rect: None,
+            source_is_window: true,
+        })
     }
 }
 

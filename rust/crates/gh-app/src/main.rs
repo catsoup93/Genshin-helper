@@ -158,14 +158,17 @@ async fn run_ctl(args: &CliArgs, action: Option<&str>, list: bool) -> Result<(),
         for action in HOTKEY_ACTIONS {
             println!("  {action}");
         }
+        println!("\nDebug actions:");
+        println!("  toast   show a layer-shell test toast");
         println!("\nUsage: GenshinHelper [--port N] [--config PATH] ctl <action>");
         return Ok(());
     }
 
     let action = action.unwrap_or_default().trim().to_ascii_lowercase();
-    if !HOTKEY_ACTIONS.contains(&action.as_str()) {
+    let is_toast = action == "toast";
+    if !is_toast && !HOTKEY_ACTIONS.contains(&action.as_str()) {
         return Err(format!(
-            "unknown action {action:?}; valid actions: {}",
+            "unknown action {action:?}; valid actions: {} (debug: toast)",
             HOTKEY_ACTIONS.join(", ")
         ));
     }
@@ -174,14 +177,30 @@ async fn run_ctl(args: &CliArgs, action: Option<&str>, list: bool) -> Result<(),
     let config_path = args.config.clone().unwrap_or_else(|| paths.config_path.clone());
     let cfg = AppConfig::load_from_file(&config_path).unwrap_or_default();
     let port = args.port.filter(|port| *port > 0).unwrap_or(cfg.ws_port);
-    let url = format!("http://{DEFAULT_SYNC_HOST}:{port}/hotkey_action");
+    let (endpoint, payload) = if is_toast {
+        (
+            "debug_toast",
+            serde_json::json!({
+                "title": "Genshin Helper",
+                "subtitle": "Layer-shell toast test",
+                "kind": "info",
+                "duration_ms": 5000,
+            }),
+        )
+    } else {
+        (
+            "hotkey_action",
+            serde_json::json!({ "action": action }),
+        )
+    };
+    let url = format!("http://{DEFAULT_SYNC_HOST}:{port}/{endpoint}");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|err| format!("could not build HTTP client: {err}"))?;
     let response = client
         .post(&url)
-        .json(&serde_json::json!({ "action": action }))
+        .json(&payload)
         .send()
         .await
         .map_err(|err| format!("cannot reach {url} (is GenshinHelper running?): {err}"))?;

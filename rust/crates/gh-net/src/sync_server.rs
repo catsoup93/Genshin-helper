@@ -1063,6 +1063,7 @@ fn build_router(inner: Arc<SyncInner>) -> Router {
         .route("/tab_visibility", any(handle_tab_visibility))
         .route("/quick_switch", any(handle_quick_switch))
         .route("/hotkey_action", any(handle_hotkey_action))
+        .route("/debug_toast", any(handle_debug_toast))
         .route("/shutdown", any(handle_shutdown))
         .route("/set_hotkey", any(handle_set_hotkey))
         .route("/set_hotkeys", any(handle_set_hotkey))
@@ -1614,6 +1615,47 @@ async fn handle_hotkey_action(
         Err(err) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &json!({"ok": false, "action": action, "error": format!("action task failed: {err}")}),
+        ),
+    }
+}
+
+/// Debug-only toast trigger for the Linux layer-shell overlay.
+///
+/// Native loopback only; deliberately excluded from `HOTKEY_ACTIONS`.
+async fn handle_debug_toast(
+    State(inner): State<Arc<SyncInner>>,
+    ConnectInfo(PeerAddr(addr)): ConnectInfo<PeerAddr>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if method != Method::POST || !addr.ip().is_loopback() || headers.contains_key(ORIGIN) {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({"ok": false, "error": "Forbidden"}),
+        );
+    }
+    let payload = Value::Object(parse_lenient_json_map(&body));
+    let cb_opt = inner
+        .callbacks
+        .read()
+        .expect("callbacks lock poisoned")
+        .clone();
+    let Some(cb) = cb_opt else {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"ok": false, "error": "callbacks are not ready"}),
+        );
+    };
+    match tokio::task::spawn_blocking(move || cb.on_debug_toast(&payload)).await {
+        Ok(Ok(value)) => json_response(StatusCode::OK, &value),
+        Ok(Err(err)) => json_response(
+            StatusCode::CONFLICT,
+            &json!({"ok": false, "error": err.to_string()}),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": format!("toast task failed: {err}")}),
         ),
     }
 }
@@ -5157,6 +5199,9 @@ mod tests {
         fn on_hotkey_action(&self, action: &str) -> CoreResult<bool> {
             Ok(action == "sync")
         }
+        fn on_debug_toast(&self, payload: &Value) -> CoreResult<Value> {
+            Ok(json!({"ok": true, "title": payload.get("title")}))
+        }
         fn on_shutdown(&self) {}
         fn on_set_hotkeys(&self, _payload: &Value) -> CoreResult<Value> {
             Ok(json!({}))
@@ -5285,6 +5330,52 @@ mod tests {
             .post(format!("{base}/hotkey_action"))
             .header("Origin", "https://example.com")
             .json(&json!({"action": "sync"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(browser.status(), reqwest::StatusCode::FORBIDDEN);
+
+        srv.stop().await;
+    }
+
+    #[tokio::test]
+    async fn debug_toast_requires_native_loopback_and_is_not_a_hotkey_action() {
+        let srv = SyncServer::new(SyncServerConfig {
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            poll_timeout: Duration::from_millis(120),
+            callbacks: Some(Arc::new(MockQuickSwitchCb)),
+            ..Default::default()
+        });
+        let port = srv.start().await.expect("start");
+        let base = format!("http://127.0.0.1:{port}");
+        let cli = reqwest::Client::new();
+
+        assert!(!HOTKEY_ACTIONS.contains(&"toast"));
+        assert!(!HOTKEY_ACTIONS.contains(&"debug_toast"));
+
+        let ok: Value = cli
+            .post(format!("{base}/debug_toast"))
+            .json(&json!({"title": "stage b"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ok["ok"], true);
+
+        let get = cli
+            .get(format!("{base}/debug_toast"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let browser = cli
+            .post(format!("{base}/debug_toast"))
+            .header("Origin", "https://example.com")
+            .json(&json!({}))
             .send()
             .await
             .unwrap();

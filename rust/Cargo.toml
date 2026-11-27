@@ -40,6 +40,10 @@ image = { version = "0.25", default-features = false, features = ["png", "webp",
 # gh-hud
 tiny-skia = "0.12"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# Linux layer-shell overlay
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+wayland-client = "0.31.15"
+calloop = "0.14.5"
 
 # gh-cv
 rayon = "1.12"

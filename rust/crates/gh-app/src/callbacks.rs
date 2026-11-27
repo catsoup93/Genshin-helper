@@ -259,6 +259,50 @@ impl ServerCallbacks for AppServerCallbacks {
         Ok(self.state.hotkey_mgr.trigger(action))
     }
 
+    fn on_debug_toast(&self, payload: &Value) -> CoreResult<Value> {
+        let title = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Genshin Helper")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        let subtitle = payload
+            .get("subtitle")
+            .and_then(Value::as_str)
+            .unwrap_or("Layer-shell overlay test")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let kind = ToastKind::from_str_lossy(
+            payload
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("info"),
+        );
+        let duration_ms = payload
+            .get("duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(5000)
+            .clamp(600, 30_000);
+        let anchor = self
+            .state
+            .game_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rect;
+        let shown = self
+            .state
+            .hud_toast
+            .show_toast(&title, &subtitle, kind, duration_ms, anchor);
+        Ok(json!({
+            "ok": shown,
+            "title": title,
+            "subtitle": subtitle,
+            "duration_ms": duration_ms,
+        }))
+    }
+
     fn on_shutdown(&self) {
         let _ = self.state.stop_tx.send(true);
     }

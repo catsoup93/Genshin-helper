@@ -787,6 +787,8 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
         };
 
         let Some((hwnd, left, top, width, height)) = win_info else {
+            #[cfg(target_os = "linux")]
+            gh_hud::layered::set_game_display_info(None);
             if window_attached {
                 tracing::warn!("Genshin Impact window lost. Waiting for window...");
                 window_attached = false;
@@ -838,6 +840,10 @@ pub async fn run_tracking_loop(state: Arc<AppState>, mut shutdown_rx: watch::Rec
             width,
             height,
         };
+        #[cfg(target_os = "linux")]
+        if let Some(info) = state.window_query.game_display_info() {
+            gh_hud::layered::set_game_display_info(Some(info));
+        }
         {
             let mut gs = state.game_state.lock().unwrap_or_else(|e| e.into_inner());
             gs.hwnd = Some(hwnd);
