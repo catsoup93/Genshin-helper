@@ -202,6 +202,10 @@ pub struct AppConfig {
     /// Schema version for hotkey default migration (`2` = Shift-free left-hand defaults).
     pub hotkey_profile_version: u32,
     pub hotkey_suppress_conflicts: bool,
+    /// Opt-in Linux evdev hotkey fallback (read-only `/dev/input` access).
+    pub linux_evdev_hotkeys: bool,
+    /// Require the game window to be focused before an evdev chord fires.
+    pub linux_evdev_require_focus: bool,
     pub audio_enabled: bool,
     pub audio_volume: i32,
     pub chest_search_radius: f64,
@@ -254,6 +258,8 @@ impl Default for AppConfig {
             hotkey_radar_toggle: DEFAULT_HOTKEY_RADAR_TOGGLE.to_owned(),
             hotkey_profile_version: CURRENT_HOTKEY_PROFILE_VERSION,
             hotkey_suppress_conflicts: true,
+            linux_evdev_hotkeys: false,
+            linux_evdev_require_focus: true,
             audio_enabled: true,
             audio_volume: 50,
             chest_search_radius: 30.0,
@@ -350,6 +356,14 @@ impl AppConfig {
         cfg.hotkey_suppress_conflicts = parse_bool_or(
             map.get("hotkey_suppress_conflicts"),
             cfg.hotkey_suppress_conflicts,
+        );
+        cfg.linux_evdev_hotkeys = parse_bool_or(
+            map.get("linux_evdev_hotkeys"),
+            cfg.linux_evdev_hotkeys,
+        );
+        cfg.linux_evdev_require_focus = parse_bool_or(
+            map.get("linux_evdev_require_focus"),
+            cfg.linux_evdev_require_focus,
         );
         cfg.audio_enabled = parse_bool_or(map.get("audio_enabled"), cfg.audio_enabled);
         cfg.audio_volume = parse_volume(map.get("audio_volume"), cfg.audio_volume);
@@ -794,6 +808,8 @@ mod tests {
         assert_eq!(cfg.hotkey_nav_undo, "alt+t");
         assert_eq!(cfg.hotkey_nav_next, "alt+e");
         assert_eq!(cfg.hotkey_nav_layout, "alt+f7");
+        assert!(!cfg.linux_evdev_hotkeys);
+        assert!(cfg.linux_evdev_require_focus);
         assert_eq!(cfg.hotkey_nav_unlock, "alt+f6");
         assert_eq!(cfg.hotkey_radar_toggle, "alt+`");
         assert_eq!(cfg.hotkey_profile_version, CURRENT_HOTKEY_PROFILE_VERSION);
@@ -933,6 +949,20 @@ mod tests {
     fn invalid_json_syntax_still_returns_error() {
         let err = AppConfig::from_json_str("{not valid json").expect_err("must error");
         assert!(matches!(err, CoreError::Json(_)));
+    }
+
+    #[test]
+    fn linux_evdev_flags_parse_and_default_off_with_focus_gate() {
+        let defaults = AppConfig::default();
+        assert!(!defaults.linux_evdev_hotkeys);
+        assert!(defaults.linux_evdev_require_focus);
+
+        let parsed = AppConfig::from_json_str(
+            r#"{"linux_evdev_hotkeys":true,"linux_evdev_require_focus":false}"#,
+        )
+        .expect("parse");
+        assert!(parsed.linux_evdev_hotkeys);
+        assert!(!parsed.linux_evdev_require_focus);
     }
 
     #[test]

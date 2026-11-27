@@ -6,6 +6,8 @@
 pub mod callbacks;
 pub mod config_watcher;
 pub mod diagnostics;
+#[cfg(target_os = "linux")]
+pub mod evdev_hotkeys;
 #[cfg(unix)]
 pub mod file_capture;
 #[cfg(target_os = "linux")]
@@ -679,6 +681,15 @@ async fn main() {
     hotkey_mgr.start();
     #[cfg(target_os = "linux")]
     crate::global_shortcuts::spawn(Arc::clone(&hotkey_mgr), stop_tx.subscribe());
+    #[cfg(target_os = "linux")]
+    if cfg.linux_evdev_hotkeys {
+        crate::evdev_hotkeys::spawn(
+            Arc::clone(&hotkey_mgr),
+            Arc::clone(&window_query),
+            cfg.clone(),
+            stop_tx.subscribe(),
+        );
+    }
     state.refresh_nav_hud_labels();
 
     // Optional MinimapRecorder (--record-minimap)

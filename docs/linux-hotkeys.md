@@ -1,9 +1,9 @@
 # Linux hotkeys (external, passive)
 
-On Linux/Wayland the app does **not** install low-level input hooks and does not
-send synthetic input to the game. Instead, every action is exposed through a
-small CLI client that asks the already-running app to invoke the same callback
-used by the native hotkey backend.
+On Linux/Wayland the app does **not** install compositor hooks and does not send
+synthetic input to the game. Actions are available through the app-owned
+GlobalShortcuts portal, an optional read-only evdev fallback, and a small CLI
+client. All paths invoke the same registered hotkey callback.
 
 ```text
 GenshinHelper ctl <action>
@@ -69,10 +69,10 @@ logs one warning and keeps the CLI path below. It does not retry or loop.
 | Compositor / desktop | Portal behavior | What to do |
 | --- | --- | --- |
 | KDE Plasma | `xdg-desktop-portal-kde` implements GlobalShortcuts and offers the preferred defaults. | Confirm/adjust in **System Settings → Shortcuts**; no config file needed. |
-| Hyprland (XDPH) | Registers actions but ignores `preferred_trigger` and does not bind keys itself. | Run `hyprctl globalshortcuts`, then add a `global` bind for each action. |
-| niri | No GlobalShortcuts backend in the common portal stack. | Use the CLI binds below. |
-| sway / wlroots | Usually no GlobalShortcuts backend (XDPH only if installed/selected). | Use the CLI binds below. |
-| GNOME | Depends on the installed `xdg-desktop-portal` backend; if GlobalShortcuts is absent the app falls back. | Use the desktop shortcut UI if present, otherwise CLI binds. |
+| Hyprland (XDPH) | Registers actions but ignores `preferred_trigger` and does not bind keys itself. | Add `global` binds, or enable the opt-in evdev fallback below for app-owned keys. |
+| niri | No GlobalShortcuts backend in the common portal stack. | Enable the opt-in evdev fallback below, or use CLI binds. |
+| sway / wlroots | Usually no GlobalShortcuts backend (XDPH only if installed/selected). | Enable the opt-in evdev fallback below, or use CLI binds. |
+| GNOME | Depends on the installed `xdg-desktop-portal` backend; if GlobalShortcuts is absent the app falls back. | Use the desktop shortcut UI if present, otherwise evdev/CLI. |
 
 For Hyprland the bind target is `<app-id>:<action>`, for example
 `io.github.tuanminh26596.GenshinHelper:sync`. The app logs the app ID and all
@@ -165,6 +165,80 @@ binds {
 If your compositor spells the backtick key differently, use its name for that
 key or choose another binding; the action name stays `radar_toggle`.
 
+## Opt-in evdev fallback (Hyprland, niri, sway)
+
+Off by default. Enable it in `config.json`:
+
+```json
+{
+  "linux_evdev_hotkeys": true,
+  "linux_evdev_require_focus": true
+}
+```
+
+`linux_evdev_hotkeys` must be `true` before the app touches `/dev/input`.
+`linux_evdev_require_focus` defaults to `true`: a chord only fires when
+`WindowQuery` reports the game window focused (with the current stream-derived
+query, while capture frames are flowing). Set it to `false` to fire regardless
+of focus.
+
+### Permissions
+
+The app opens `/dev/input/event*` read-only. On most distributions those nodes
+are `root:input 0660`, so the user must be in the `input` group:
+
+```bash
+sudo usermod -aG input "$USER"
+# log out and back in
+```
+
+NixOS:
+
+```nix
+users.users.<name>.extraGroups = [ "input" ];
+```
+
+Then rebuild/switch and log out/in. The app never runs as root for this, never
+grabs devices (`EVIOCGRAB`), never writes to them, and never uses uinput. If
+`/dev/input` is unreadable, it logs one warning with this hint and the
+portal/CLI paths keep working.
+
+### Privacy
+
+The app can see raw key events from the keyboard devices it opens. It tracks
+only Shift/Ctrl/Alt/Meta state and compares the physical keycode of each
+non-modifier press against the configured chords. Every other event is
+discarded immediately: no keycode, character, or text is logged, stored, or
+sent anywhere. There is no keylogger buffer, no text input, and no network path
+for key data.
+
+### Behavior
+
+- Multiple keyboards are read independently. Modifier state is per device, so a
+  chord must use keys from the same keyboard.
+- Hotplug is handled by rescanning `/dev/input` every 2 seconds.
+- Autorepeat is ignored; a chord fires once per physical press.
+- No key swallowing: the compositor and other applications still receive every
+  key normally.
+- Matching is by **physical evdev keycode** (`KEY_F11`, `KEY_F`, `KEY_GRAVE`),
+  not by the character produced by the active layout. For example `alt+f`
+  matches the physical F key position even if the layout produces another
+  character.
+- Bindings are read when the app starts. Restart the app after changing hotkeys
+  while evdev is enabled.
+- Chords using mouse buttons or keys without a standard evdev keycode are
+  skipped by evdev; those actions remain available through the portal or CLI.
+
+### Double-fire warning
+
+Do not route the same action through more than one path at once:
+
+- evdev plus a compositor `exec`/`global` bind,
+- evdev plus another tool that synthesizes the key,
+- or two evdev chords mapped to the same action.
+
+Each physical press fires once per active path.
+
 ## Nix / wrapper note
 
 Compositor `exec`/`spawn` does not necessarily inherit your interactive shell
@@ -177,6 +251,9 @@ All paths are external and passive:
 
 - no game memory reads or writes,
 - no DLL/library injection or process hooking,
-- no `SendInput`/`uinput`/synthetic key or mouse events.
+- no `SendInput`/`uinput`/synthetic key or mouse events,
+- evdev opens keyboard event nodes read-only, never writes, never grabs
+  (`EVIOCGRAB`), and discards non-chord key events immediately.
 
-The CLI only calls the app's own action callbacks over loopback HTTP.
+The CLI only calls the app's own action callbacks over loopback HTTP. The portal
+and evdev paths call `HotkeyBackend::trigger()` directly.

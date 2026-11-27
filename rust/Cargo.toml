@@ -54,6 +54,7 @@ winresource = "0.1"
 # Linux portal/PipeWire capture
 ashpd = { version = "0.14.3", default-features = false, features = ["screencast", "global_shortcuts", "tokio"] }
 pipewire = "0.10.1"
+evdev = "0.13.2"
 futures-util = "0.3"
 
 # Internal acyclic DAG crates

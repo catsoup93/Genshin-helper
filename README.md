@@ -111,7 +111,7 @@ Shift/Ctrl-free left-hand `Alt` combos — fully customizable in **Extension Pop
 
 > **Recording Tip:** Enable **Show HUD in screenshots & video** in Popup Control tab for OBS / `Win+Shift+S` / Share Screen. For NVIDIA `Alt + F9`, also enable **Desktop Capture** in NVIDIA Overlay (`Alt + Z`) → Settings → Privacy Control.
 
-> **Linux/Wayland:** hotkeys are app-owned through the GlobalShortcuts portal where supported, with `GenshinHelper ctl <action>` as the universal fallback. See [docs/linux-hotkeys.md](docs/linux-hotkeys.md) for the action list, compositor support, and Hyprland/niri binds.
+> **Linux/Wayland:** hotkeys are app-owned through the GlobalShortcuts portal where supported, with an optional read-only evdev fallback (`linux_evdev_hotkeys`) and `GenshinHelper ctl <action>` as the universal fallback. See [docs/linux-hotkeys.md](docs/linux-hotkeys.md) for setup, privacy, compositor support, and Hyprland/niri binds.
 
 ---
 
