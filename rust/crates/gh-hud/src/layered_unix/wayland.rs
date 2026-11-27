@@ -936,6 +936,10 @@ impl BufferGeometry {
             byte_len,
         })
     }
+
+    fn pool_matches(self, current: Option<Self>) -> bool {
+        current == Some(self)
+    }
 }
 
 struct DragState {
@@ -1120,7 +1124,7 @@ impl WaylandSurface {
         // Pool capacity must follow the frame's own geometry. Placement can be
         // changed by drag/resize (and keep_position can reuse an older physical
         // rect), so it is not a valid proxy for buffer size.
-        if self.pool.is_some() && self.pool_geometry == Some(geometry) {
+        if self.pool.is_some() && geometry.pool_matches(self.pool_geometry) {
             return Ok(());
         }
         let pool = SlotPool::new(geometry.byte_len.max(4), &self.shm)
@@ -1501,4 +1505,39 @@ fn to_argb8888(rgba: &[u8], premultiplied: bool, global_alpha: u8) -> Vec<u8> {
         out.extend_from_slice(&[b.min(alpha), g.min(alpha), r.min(alpha), alpha]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reproduces the nav mini HUD crash: the canvas was 421x99 (166716 bytes)
+    // while the next frame was 580x150 (348000 bytes). The pool must follow
+    // frame geometry, not the placement rect changed by resize/drag.
+    #[test]
+    fn nav_hud_resize_requires_new_pool_geometry() {
+        let old = BufferGeometry::new(421, 99).expect("old geometry");
+        let new = BufferGeometry::new(580, 150).expect("new geometry");
+
+        assert_eq!(old.stride, 421 * 4);
+        assert_eq!(old.byte_len, 166716);
+        assert_eq!(new.stride, 580 * 4);
+        assert_eq!(new.byte_len, 348000);
+        assert_eq!(new.byte_len, new.stride as usize * new.height as usize);
+
+        assert!(!new.pool_matches(Some(old)));
+        assert!(new.pool_matches(Some(new)));
+        assert!(!new.pool_matches(None));
+    }
+
+    #[test]
+    fn checked_canvas_copy_skips_mismatched_frame_without_panic() {
+        let old = BufferGeometry::new(421, 99).expect("old geometry");
+        let new = BufferGeometry::new(580, 150).expect("new geometry");
+        let mut canvas = vec![0xAA; old.byte_len];
+        let frame = vec![0x55; new.byte_len];
+
+        assert!(!copy_frame_to_canvas(&mut canvas, &frame, new));
+        assert!(canvas.iter().all(|byte| *byte == 0xAA));
+    }
 }
