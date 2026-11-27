@@ -6,6 +6,7 @@ use cosmic_text::{
     Align, Attrs, Buffer, Color, Ellipsize, Family, FontSystem, Metrics, Shaping, Style,
     SwashCache, SwashContent, Weight, Wrap, fontdb,
 };
+#[cfg(windows)]
 use gh_win32::locale::detect_windows_locale_name;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,16 @@ fn load_cached_target_font_bytes(fonts_dir: &Path) -> Vec<Arc<Vec<u8>>> {
         .entry(fonts_dir.to_path_buf())
         .or_insert_with(|| loaded)
         .clone()
+}
+
+#[cfg(windows)]
+fn system_locale_tag() -> String {
+    detect_windows_locale_name().unwrap_or_else(|| "en-US".to_owned())
+}
+
+#[cfg(unix)]
+fn system_locale_tag() -> String {
+    "en-US".to_owned()
 }
 
 const TARGET_FONT_FILES: [&str; 8] = [
@@ -214,7 +225,7 @@ impl HudFonts {
         };
         db.set_sans_serif_family(&sans_serif_family);
 
-        let locale = detect_windows_locale_name().unwrap_or_else(|| "en-US".to_owned());
+        let locale = system_locale_tag();
         let font_system = FontSystem::new_with_locale_and_db(locale, db);
         let swash_cache = SwashCache::new();
 
@@ -797,7 +808,7 @@ fn blend_source_over_pixel(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use tiny_skia::Pixmap;

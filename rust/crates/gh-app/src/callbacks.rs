@@ -13,8 +13,7 @@ use gh_core::{CoreError, CoreResult};
 use gh_hud::toast::ToastKind;
 use gh_net::pin_guide::HoYoLABLabelCatalog;
 use gh_net::sync_server::HOTKEY_ACTIONS;
-use gh_win32::game_settings::launch_genshin_borderless;
-use gh_win32::switcher::WindowSwitcher;
+use crate::platform::{WindowSwitcher, launch_genshin_borderless};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -987,7 +986,7 @@ pub fn refresh_map_name_for_sync(map_id: i32, lang: &str, fallback: &str) -> Str
     HoYoLABLabelCatalog::get_map_name(map_id, Some(lang), fallback)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::diagnostics::DiagnosticManager;

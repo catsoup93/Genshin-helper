@@ -8,7 +8,27 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetLocalTime;
+
+#[cfg(windows)]
+fn timestamp() -> String {
+    // SAFETY: `GetLocalTime` fills stack-allocated `SYSTEMTIME`.
+    let st = unsafe { GetLocalTime() };
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
+    )
+}
+
+#[cfg(unix)]
+fn timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs}")
+}
 
 pub const DEFAULT_LOG_CAPACITY: usize = 300;
 pub const DEFAULT_MAX_LINE_CHARS: usize = 512;
@@ -108,12 +128,7 @@ impl<S: Subscriber> Layer<S> for LogRingBuffer {
         let mut visitor = EventFieldVisitor::default();
         event.record(&mut visitor);
 
-        // SAFETY: `GetLocalTime` fills stack-allocated `SYSTEMTIME`.
-        let st = unsafe { GetLocalTime() };
-        let ts = format!(
-            "{:02}:{:02}:{:02}.{:03}",
-            st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
-        );
+        let ts = timestamp();
 
         let mut msg = visitor.message.unwrap_or_default();
         if !visitor.extras.is_empty() {

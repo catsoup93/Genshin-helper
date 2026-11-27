@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
-use std::path::PathBuf;
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() == Some(OsStr::new("windows")) {
+    #[cfg(windows)]
+    {
+        use std::path::PathBuf;
+
         let mut res = winresource::WindowsResource::new();
 
         let icon_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

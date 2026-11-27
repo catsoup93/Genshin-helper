@@ -14,7 +14,15 @@ use gh_core::frame::RectI32;
 use gh_core::i18n::{get_language, t_lang};
 use gh_core::nav_controller::{NavGuidance, NavState};
 use gh_core::ui_layout::compute_ui_layout;
-use gh_win32::capture::WindowFinder;
+#[cfg(windows)]
+fn screen_dimensions() -> (i32, i32) {
+    gh_win32::capture::WindowFinder::get_screen_dimensions()
+}
+
+#[cfg(unix)]
+fn screen_dimensions() -> (i32, i32) {
+    (1920, 1080)
+}
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
@@ -29,8 +37,24 @@ use tiny_skia::{
     FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap,
     PixmapMut, PixmapPaint, PremultipliedColorU8, Stroke, Transform,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::POINT;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WM_APP};
+#[cfg(unix)]
+const WM_APP: u32 = 0x8000;
+
+#[cfg(windows)]
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    // SAFETY: `GetCursorPos` writes cursor screen coordinates into a valid stack `POINT`.
+    unsafe { GetCursorPos(&mut pt).is_ok() }.then_some((pt.x, pt.y))
+}
+
+#[cfg(unix)]
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
 
 // ---------------------------------------------------------------------------
 // Public Constants
@@ -3794,7 +3818,7 @@ pub fn compute_hud_position(
     let (win_left, win_top, win_w, win_h) = match window_rect {
         Some(r) if r.width > 200 && r.height > 200 => (r.x, r.y, r.width, r.height),
         _ => {
-            let (sw, sh) = WindowFinder::get_screen_dimensions();
+            let (sw, sh) = screen_dimensions();
             (0, 0, if sw > 0 { sw } else { 1920 }, if sh > 0 { sh } else { 1080 })
         }
     };
@@ -3997,10 +4021,7 @@ impl NavHandler {
         let Some(rect) = self.last_hud_screen_rect else {
             return false;
         };
-        let mut pt = POINT::default();
-        // SAFETY: `GetCursorPos` writes cursor screen coordinates into a valid stack `POINT`.
-        let ok = unsafe { GetCursorPos(&mut pt).is_ok() };
-        ok && point_in_rect(pt.x, pt.y, rect)
+        cursor_screen_pos().is_some_and(|(x, y)| point_in_rect(x, y, rect))
     }
 
     fn update_hover_fade(
@@ -4267,7 +4288,7 @@ impl NavHandler {
             VisualKey::Needle(NavHudRenderer::quantize_angle_bucket(smoothed_delta))
         };
 
-        let (sw, sh) = WindowFinder::get_screen_dimensions();
+        let (sw, sh) = screen_dimensions();
         let win_w = match win_rect {
             Some(r) if r.width > 200 => r.width,
             _ => if sw > 0 { sw } else { 1920 },
@@ -4451,7 +4472,7 @@ impl LayeredHandler for NavHandler {
             width: window_rect.width,
             height: window_rect.height,
         };
-        let screen_dims = WindowFinder::get_screen_dimensions();
+        let screen_dims = screen_dimensions();
         let (win_rect, cb) = {
             let g = self.shared.lock().expect("nav hud shared lock poisoned");
             (g.window_rect, g.on_position_changed.clone())
@@ -5099,7 +5120,7 @@ fn _unix_ms() -> u128 {
 // Comprehensive Deterministic Headless & Off-screen Win32 Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::layered::{

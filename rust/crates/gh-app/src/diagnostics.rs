@@ -20,23 +20,22 @@ use gh_cv::locator::MapLocator;
 use gh_hud::diag_annotate::render_annotated_frame;
 use gh_hud::fonts::HudFonts;
 use gh_net::sync_server::decode_png_base64;
-#[cfg(test)]
-use gh_win32::capture::ScreenCapturer;
-#[cfg(test)]
-use gh_win32::capture::WindowFinder;
-use gh_win32::game_settings::is_process_elevated;
-use gh_win32::locale::Win32LocaleProvider;
-use gh_core::traits::LocaleProvider;
-use gh_win32::sys_info::{
-    DisplayTopology, collect_display_topology, collect_os_env_info, probe_game_window_diag,
-    reveal_path_in_explorer,
+use crate::platform::{
+    DisplayTopology, Win32LocaleProvider, collect_display_topology, collect_os_env_info,
+    is_process_elevated, probe_game_window_diag, reveal_path_in_explorer,
 };
+#[cfg(all(test, windows))]
+use gh_win32::capture::ScreenCapturer;
+#[cfg(all(test, windows))]
+use gh_win32::capture::WindowFinder;
+use gh_core::traits::LocaleProvider;
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
@@ -102,6 +101,7 @@ impl MinimapPreLostRingBuffer {
     }
 }
 
+#[cfg(windows)]
 pub fn local_timestamp_compact_and_iso() -> (String, String) {
     // SAFETY: `GetLocalTime` writes a stack-allocated `SYSTEMTIME` struct.
     let st = unsafe { GetLocalTime() };
@@ -113,6 +113,17 @@ pub fn local_timestamp_compact_and_iso() -> (String, String) {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}",
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
     );
+    (compact, iso)
+}
+
+#[cfg(unix)]
+pub fn local_timestamp_compact_and_iso() -> (String, String) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let compact = format!("{secs}");
+    let iso = format!("{secs}");
     (compact, iso)
 }
 
@@ -595,6 +606,7 @@ pub struct DiagnosticManager {
 }
 
 impl DiagnosticManager {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         paths: AppPaths,
         capturer: Arc<dyn CaptureBackend>,
@@ -1616,7 +1628,7 @@ pub fn ensure_writable_parent(path: &Path) -> CoreResult<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use gh_core::frame::PixelFormat;

@@ -5,6 +5,11 @@
 
 pub mod diag_annotate;
 pub mod fonts;
+#[cfg(windows)]
+#[path = "layered_windows.rs"]
+pub mod layered;
+#[cfg(unix)]
+#[path = "layered_unix.rs"]
 pub mod layered;
 pub mod mmap_overlay;
 pub mod nav_hud;

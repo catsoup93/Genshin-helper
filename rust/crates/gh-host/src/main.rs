@@ -2,7 +2,9 @@
 //! Console subsystem is REQUIRED for 4-byte little-endian stdio framing (`src/native_host.py`).
 
 use gh_core::protocol::{MAX_NATIVE_MESSAGE_BYTES, NativeResponse};
-use gh_core::{DEFAULT_SYNC_PORT, ELEVATED_TASK_NAME, HOST_VERSION};
+use gh_core::{DEFAULT_SYNC_PORT, HOST_VERSION};
+#[cfg(windows)]
+use gh_core::ELEVATED_TASK_NAME;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -13,8 +15,11 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(windows)]
 const SCHTASKS_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
@@ -24,6 +29,7 @@ const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 struct HostEnv {
     port: u16,
     launch_timeout: Duration,
+    #[cfg(windows)]
     skip_schtasks: bool,
     server_exe_override: Option<PathBuf>,
     current_exe: Option<PathBuf>,
@@ -32,6 +38,7 @@ struct HostEnv {
 
 impl HostEnv {
     fn from_process(port: u16) -> Self {
+        #[cfg(windows)]
         let skip_schtasks = std::env::var("GH_HOST_SKIP_SCHTASKS")
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
@@ -41,6 +48,7 @@ impl HostEnv {
         Self {
             port,
             launch_timeout: DEFAULT_LAUNCH_TIMEOUT,
+            #[cfg(windows)]
             skip_schtasks,
             server_exe_override,
             current_exe: std::env::current_exe().ok(),
@@ -697,6 +705,7 @@ mod tests {
         let env = HostEnv {
             port: reserve_unused_port(),
             launch_timeout: Duration::from_millis(600),
+            #[cfg(windows)]
             skip_schtasks: true,
             server_exe_override: None,
             current_exe: None,
@@ -727,6 +736,7 @@ mod tests {
         let env = HostEnv {
             port: reserve_unused_port(),
             launch_timeout: Duration::from_millis(600),
+            #[cfg(windows)]
             skip_schtasks: true,
             server_exe_override: None,
             current_exe: None,
@@ -840,6 +850,7 @@ mod tests {
         let env = HostEnv {
             port,
             launch_timeout: Duration::from_millis(800),
+            #[cfg(windows)]
             skip_schtasks: true,
             server_exe_override: None,
             current_exe: None,

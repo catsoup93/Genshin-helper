@@ -40,16 +40,14 @@ use gh_net::hd_assets::{HoyolabHdTileProvider, UndergroundOverlayProvider};
 use gh_net::lan_companion::LanCompanionServer;
 use gh_net::pin_guide::{HoYoLABLabelCatalog, PinGuide, PinGuideFetcher, PinIconCache};
 use gh_net::sync_server::{HOTKEY_ACTIONS, SyncServer};
-use gh_win32::audio::AudioFeedback;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use gh_win32::capture::{ScreenCapturer, WindowFinder};
-use gh_win32::game_settings::UipiStatus;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use gh_win32::hotkey::UnifiedHotkeyManager;
-use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
-use gh_win32::locale::Win32LocaleProvider;
-use gh_win32::switcher::WindowSwitcher;
-use gh_win32::tray::{SystemTrayApp, TrayState};
+use crate::platform::{
+    AudioFeedback, HotkeyConflictAdvisor, SystemTrayApp, TrayState, UipiStatus,
+    Win32LocaleProvider, WindowSwitcher, is_process_elevated,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -1836,7 +1834,7 @@ impl AppState {
 
         json!({
             "uptime_sec": self.start_instant.elapsed().as_secs(),
-            "elevated_self": gh_win32::game_settings::is_process_elevated(),
+            "elevated_self": is_process_elevated(),
             "engine_active": self.engine_active.load(Ordering::Acquire),
             "game_hwnd": game_hwnd,
             "uipi_status": uipi_val,
@@ -2536,12 +2534,12 @@ impl AppState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn make_test_state(root: &std::path::Path) -> Arc<AppState> {
     make_test_state_with_cli_ports(root, None, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn make_test_state_with_cli_ports(
     root: &std::path::Path,
     cli_port: Option<u16>,
@@ -2550,7 +2548,7 @@ pub fn make_test_state_with_cli_ports(
     make_test_state_with_db(root, cli_port, cli_lan_port, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn make_test_state_with_db(
     root: &std::path::Path,
     cli_port: Option<u16>,
@@ -2590,7 +2588,7 @@ pub fn make_test_state_with_db(
     };
 
     let config = Arc::new(RwLock::new(cfg.clone()));
-    let capturer = Arc::new(ScreenCapturer::new(2));
+    let capturer: Arc<dyn CaptureBackend> = Arc::new(ScreenCapturer::new(2));
     let window_query: Arc<dyn WindowQuery> = Arc::new(WindowFinder);
     let maps_db = custom_maps_db.unwrap_or_else(|| Arc::new(MultimapDb::default()));
     let hd_provider = Arc::new(
@@ -2949,7 +2947,7 @@ pub(crate) fn build_radar_route_overlay(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};

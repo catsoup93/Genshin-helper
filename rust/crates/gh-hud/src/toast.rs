@@ -11,20 +11,26 @@ use crate::layered::{
 use crate::{HudError, HudResult};
 use cosmic_text::{Ellipsize, Wrap};
 use gh_core::frame::RectI32;
-use gh_win32::capture::WindowFinder;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
 };
-use windows::Win32::UI::WindowsAndMessaging::WM_APP;
-
 pub const TOAST_FADE_DURATION_MS: u64 = 350;
 pub const TOAST_FADE_TICK_MS: u32 = 25;
 pub const TOAST_MIN_DURATION_MS: u64 = 600;
 pub const TOAST_MIN_HOLD_MS: u64 = 120;
 
-pub const WM_APP_SHOW: u32 = WM_APP + 1; // 0x8001
+#[cfg(windows)]
+fn screen_dimensions() -> (i32, i32) {
+    gh_win32::capture::WindowFinder::get_screen_dimensions()
+}
+
+#[cfg(unix)]
+fn screen_dimensions() -> (i32, i32) {
+    (1920, 1080)
+}
+
 pub const TIMER_WAIT: usize = 1;
 pub const TIMER_FADE: usize = 2;
 
@@ -515,7 +521,7 @@ impl ToastHandler {
         ctx.kill_timer(TIMER_WAIT);
         ctx.kill_timer(TIMER_FADE);
 
-        let (sw, sh) = WindowFinder::get_screen_dimensions();
+        let (sw, sh) = screen_dimensions();
         let screen_dims = (if sw > 0 { sw } else { 1920 }, if sh > 0 { sh } else { 1080 });
         let scale = compute_toast_scale(req.anchor_rect, screen_dims.1);
         let Ok(pm) = render_toast_pixmap(
@@ -664,7 +670,7 @@ impl Default for HudToastOverlay {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::layered::{EX_STYLE_CLICK_THROUGH, premultiplied_rgba_to_bgra};

@@ -37,8 +37,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 /// Maximum automatic install retries per target version before requiring manual action.
@@ -558,6 +561,7 @@ pub fn build_inno_update_args(lang: &str, trigger: InstallTrigger) -> String {
 }
 
 /// Validates a verified installer on disk (TOCTOU re-hash) and launches Inno Setup via `ShellExecuteW`.
+#[cfg(windows)]
 fn spawn_verified_installer_exe(
     verified: &VerifiedInstaller,
     lang: &str,
@@ -591,7 +595,7 @@ fn spawn_verified_installer_exe(
             .chain(std::iter::once(0))
             .collect()
     });
-    let verb = if gh_win32::game_settings::is_process_elevated() {
+    let verb = if crate::platform::is_process_elevated() {
         w!("open")
     } else {
         w!("runas")
@@ -617,6 +621,16 @@ fn spawn_verified_installer_exe(
     Ok(())
 }
 
+#[cfg(unix)]
+fn spawn_verified_installer_exe(
+    _verified: &VerifiedInstaller,
+    _lang: &str,
+    _trigger: InstallTrigger,
+) -> Result<(), String> {
+    Err("verified installer execution is not implemented on Linux yet".to_owned())
+}
+
+#[cfg(windows)]
 fn open_https_url_in_browser(url: &str) -> Result<(), String> {
     if !url.starts_with("https://github.com/") {
         return Err(format!("refused to open non-GitHub URL: {url}"));
@@ -637,6 +651,18 @@ fn open_https_url_in_browser(url: &str) -> Result<(), String> {
         return Err(format!("failed to open browser URL (code {})", res.0 as isize));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_https_url_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://github.com/") {
+        return Err(format!("refused to open non-GitHub URL: {url}"));
+    }
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to open browser URL: {err}"))
 }
 
 impl AppState {
@@ -688,7 +714,7 @@ impl AppState {
         let allow_exit_install = should_allow_install_on_exit(
             no_tray,
             self.paths.mode,
-            gh_win32::game_settings::is_process_elevated(),
+            crate::platform::is_process_elevated(),
         );
         self.updater.set_allow_install_on_exit(allow_exit_install);
 
@@ -1261,7 +1287,7 @@ impl AppState {
     pub fn apply_pending_update_on_exit(&self, dry_run: bool) -> bool {
         if !dry_run
             && (!self.updater.allows_install_on_exit()
-                || !gh_win32::game_settings::is_process_elevated())
+                || !crate::platform::is_process_elevated())
         {
             return false;
         }
@@ -1576,7 +1602,7 @@ fn find_cached_verified_installer(
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::state::make_test_state_with_db;

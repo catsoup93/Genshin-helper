@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 //! Windows platform integration crate: flicker-free GDI capture (`SRCCOPY` only),
 //! read-only low-level keyboard/mouse hooks (strictly zero `SendInput`), hotkey conflict
 //! analysis, UIPI/borderless settings, in-process WinRT OCR, tray, PCM audio, and switcher.

@@ -35,8 +35,24 @@ use tiny_skia::{
     Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap,
     PixmapPaint, Stroke, Transform,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::POINT;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WM_APP};
+#[cfg(unix)]
+const WM_APP: u32 = 0x8000;
+
+#[cfg(windows)]
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    // SAFETY: Plain Win32 read-only cursor query.
+    unsafe { GetCursorPos(&mut pt).is_ok() }.then_some((pt.x, pt.y))
+}
+
+#[cfg(unix)]
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
 
 pub const WM_APP_RADAR_UPDATE: u32 = WM_APP + 41;
 pub const WM_APP_RADAR_HIDE: u32 = WM_APP + 42;
@@ -820,15 +836,7 @@ impl RadarUiState {
         let cam_deg = self.smooth_cam_deg.unwrap_or(body_deg);
 
         // Hover auto-fade when player holds Alt & hovers over Radar outside Edit Mode.
-        let cursor_pos = {
-            let mut pt = POINT::default();
-            // SAFETY: Plain Win32 read-only cursor query.
-            if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                Some((pt.x, pt.y))
-            } else {
-                None
-            }
-        };
+        let cursor_pos = cursor_screen_pos();
         let hovered = cursor_pos.is_some_and(|(px, py)| {
             px >= rect.x
                 && px < rect.x.saturating_add(rect.width)
@@ -2686,7 +2694,7 @@ pub fn parse_radar_pins_payload(val: &serde_json::Value) -> (i32, Vec<RadarPin>)
     (map_id, out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use gh_core::multimap::{DetailV2Meta, FloorEntry, FloorOverlayMeta, MapMeta, PointGroupEntry};

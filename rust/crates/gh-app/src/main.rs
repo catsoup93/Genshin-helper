@@ -53,20 +53,21 @@ use gh_net::hoyolab_sync::{
 use gh_net::lan_companion::{LanCompanionConfig, LanCompanionServer};
 use gh_net::pin_guide::{HoYoLABLabelCatalog, LabelCatalogConfig, PinGuideFetcher, PinIconCache};
 use gh_net::sync_server::{HOTKEY_ACTIONS, SyncServer, SyncServerConfig};
-use gh_win32::audio::AudioFeedback;
-use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
-use gh_win32::locale::Win32LocaleProvider;
-use gh_win32::runtime::SingleInstanceMutex;
-use gh_win32::tray::{SystemTrayApp, TrayCallbacks};
-use gh_win32::win_ocr::WindowsOcrService;
+use crate::platform::{
+    AudioFeedback, HotkeyConflictAdvisor, SingleInstanceMutex, SystemTrayApp, TrayCallbacks,
+    Win32LocaleProvider, WindowsOcrService,
+};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 #[derive(Debug, Clone, Parser)]
@@ -117,15 +118,18 @@ pub struct CliArgs {
     pub no_elevate: bool,
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn env_flag_truthy(val: Option<&str>) -> bool {
     val.map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
 }
 
+#[cfg_attr(unix, allow(dead_code))]
 fn should_auto_elevate(args: &CliArgs, env_no_elevate: bool, is_elevated: bool) -> bool {
     !is_elevated && !args.no_elevate && !args.no_tray && !args.sync_data && !env_no_elevate
 }
 
+#[cfg(windows)]
 fn open_shell_target(target: &str) {
     let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is NUL-terminated for the duration of `ShellExecuteW`.
@@ -139,6 +143,11 @@ fn open_shell_target(target: &str) {
             SW_SHOWNORMAL,
         );
     }
+}
+
+#[cfg(unix)]
+fn open_shell_target(target: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
 }
 
 fn run_sync_data_mode(paths: &AppPaths, cfg: &AppConfig) -> CoreResult<()> {
@@ -171,14 +180,17 @@ async fn main() {
 
     let args = CliArgs::parse();
 
-    let env_no_elevate = env_flag_truthy(std::env::var("GH_NO_ELEVATE").ok().as_deref());
-    if should_auto_elevate(
-        &args,
-        env_no_elevate,
-        gh_win32::game_settings::is_process_elevated(),
-    ) && gh_win32::game_settings::relaunch_current_exe_elevated(&["--no-elevate"])
+    #[cfg(windows)]
     {
-        return;
+        let env_no_elevate = env_flag_truthy(std::env::var("GH_NO_ELEVATE").ok().as_deref());
+        if should_auto_elevate(
+            &args,
+            env_no_elevate,
+            crate::platform::is_process_elevated(),
+        ) && crate::platform::relaunch_current_exe_elevated(&["--no-elevate"])
+        {
+            return;
+        }
     }
 
     let paths = AppPaths::resolve();
@@ -321,7 +333,8 @@ async fn main() {
             gh_hud::layered::OFFSCREEN_TEST_OFFSET
         );
     }
-    if gh_win32::runtime::is_desktop_sandbox_env() {
+    #[cfg(windows)]
+    if crate::platform::is_desktop_sandbox_env() {
         tracing::info!(
             "[Startup] Desktop sandbox mode active (no window focus changes, no global input hooks)"
         );

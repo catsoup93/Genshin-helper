@@ -5,7 +5,7 @@ use gh_core::config::AppConfig;
 use gh_core::i18n::set_language;
 use gh_net::pin_guide::HoYoLABLabelCatalog;
 use gh_net::sync_server::HOTKEY_ACTIONS;
-use gh_win32::locale::Win32LocaleProvider;
+use crate::platform::Win32LocaleProvider;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -329,7 +329,7 @@ pub async fn run_config_watcher(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::state::{make_test_state, make_test_state_with_cli_ports};
