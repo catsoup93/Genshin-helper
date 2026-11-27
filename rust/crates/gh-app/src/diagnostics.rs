@@ -11,6 +11,7 @@ use gh_core::config::AppConfig;
 use gh_core::frame::{FrameBuf, PixelFormat, RectI32};
 use gh_core::i18n::get_language;
 use gh_core::paths::{AppPaths, RuntimeMode};
+use gh_core::platform::CaptureBackend;
 use gh_core::traits::DiagnosticService;
 use gh_core::ui_layout::{compute_ui_layout, detect_hdr_clipping};
 use gh_core::{APP_VERSION, CoreError, CoreResult};
@@ -19,7 +20,9 @@ use gh_cv::locator::MapLocator;
 use gh_hud::diag_annotate::render_annotated_frame;
 use gh_hud::fonts::HudFonts;
 use gh_net::sync_server::decode_png_base64;
-use gh_win32::capture::{ScreenCapturer, WindowFinder};
+#[cfg(test)]
+use gh_win32::capture::ScreenCapturer;
+use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::is_process_elevated;
 use gh_win32::locale::Win32LocaleProvider;
 use gh_core::traits::LocaleProvider;
@@ -577,7 +580,7 @@ fn write_bundle_zip(bundle_dir: &Path, zip_path: &Path, folder_name: &str) -> Co
 
 pub struct DiagnosticManager {
     paths: AppPaths,
-    capturer: Arc<ScreenCapturer>,
+    capturer: Arc<dyn CaptureBackend>,
     locator: Option<Arc<MapLocator>>,
     config: Arc<RwLock<AppConfig>>,
     read_browser_state: BrowserStateReader,
@@ -592,7 +595,7 @@ pub struct DiagnosticManager {
 impl DiagnosticManager {
     pub fn new(
         paths: AppPaths,
-        capturer: Arc<ScreenCapturer>,
+        capturer: Arc<dyn CaptureBackend>,
         locator: Option<Arc<MapLocator>>,
         config: Arc<RwLock<AppConfig>>,
         read_browser_state: BrowserStateReader,

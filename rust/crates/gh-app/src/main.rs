@@ -33,6 +33,7 @@ use gh_core::i18n::{get_language, set_language, t};
 use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::nav_controller::NavigationController;
 use gh_core::paths::{AppPaths, RuntimeMode};
+use gh_core::platform::CaptureBackend;
 use gh_core::traits::{ConflictAdvisor, DiagnosticService, OcrProvider, ServerCallbacks};
 use gh_core::{APP_VERSION, CoreResult, DEFAULT_SYNC_HOST};
 use gh_cv::global_relocator::TeyvatGlobalRelocator;
@@ -241,7 +242,7 @@ async fn main() {
         }
     }
 
-    let capturer = Arc::new(ScreenCapturer::new(DIB_POOL_SLOTS));
+    let capturer: Arc<dyn CaptureBackend> = Arc::new(ScreenCapturer::new(DIB_POOL_SLOTS));
     let ocr: Option<Arc<dyn OcrProvider>> = WindowsOcrService::try_new()
         .ok()
         .map(|s| Arc::new(s) as Arc<dyn OcrProvider>);

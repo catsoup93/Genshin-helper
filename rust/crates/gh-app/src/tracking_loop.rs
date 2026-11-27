@@ -6,6 +6,7 @@ use gh_core::frame::{FrameBuf, RectI32};
 use gh_core::i18n::{get_language, t};
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::NavState;
+use gh_core::platform::WindowCaptureOutcome;
 use gh_core::ui_layout::compute_ui_layout;
 use gh_cv::locator::{DEFAULT_AREA_NAMES, LocateResult, MapLocator};
 use gh_cv::map_state::{
@@ -282,9 +283,9 @@ fn run_tick_worker(state: &AppState, p: TickParams) -> TickOutput {
                         .capturer
                         .capture_window_client_outcome(p.game_hwnd, cl, ct, cw, ch)
                     {
-                        gh_win32::wgc_hdr::WgcWindowCaptureOutcome::Frame(wf) => (Some(wf), true),
-                        gh_win32::wgc_hdr::WgcWindowCaptureOutcome::WarmingUp
-                        | gh_win32::wgc_hdr::WgcWindowCaptureOutcome::Failed => {
+                        WindowCaptureOutcome::Frame(wf) => (Some(wf), true),
+                        WindowCaptureOutcome::WarmingUp
+                        | WindowCaptureOutcome::Failed => {
                             (state.capturer.capture_region(cl, ct, cw, ch), false)
                         }
                     }
@@ -422,9 +423,9 @@ fn run_tick_worker(state: &AppState, p: TickParams) -> TickOutput {
             .capturer
             .capture_window_client_outcome(p.game_hwnd, cl, ct, cw, ch)
         {
-            gh_win32::wgc_hdr::WgcWindowCaptureOutcome::Frame(wf) => (Some(wf), true),
-            gh_win32::wgc_hdr::WgcWindowCaptureOutcome::WarmingUp
-            | gh_win32::wgc_hdr::WgcWindowCaptureOutcome::Failed => {
+            WindowCaptureOutcome::Frame(wf) => (Some(wf), true),
+            WindowCaptureOutcome::WarmingUp
+            | WindowCaptureOutcome::Failed => {
                 if state.mmap_overlay.capture_visible() {
                     // Zero-frame CV safety guard: switch overlay back to WDA_EXCLUDEFROMCAPTURE and
                     // skip this single transition frame rather than feeding overlay pixels into CV.

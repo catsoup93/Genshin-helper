@@ -71,52 +71,8 @@ const WGC_WINDOW_BLOCKING_WAIT: Duration = Duration::from_millis(320);
 /// Cached staging texture slots per WGC monitor session (matches GDI's 4-slot DIB pool).
 const WGC_STAGING_POOL_SLOTS: usize = 4;
 
-/// Outcome of a per-window borderless WGC client-area capture attempt.
-pub enum WgcWindowCaptureOutcome {
-    /// Overlay-free client pixels captured directly from the target `HWND`.
-    Frame(FrameBuf),
-    /// WGC session is open and healthy, waiting for DWM to deliver its first frame.
-    /// Callers must keep overlays at `WDA_EXCLUDEFROMCAPTURE` and may use desktop fallback
-    /// for this tick without closing the warming WGC session.
-    WarmingUp,
-    /// Per-window WGC is unavailable or failed (session closed / in retry cooldown).
-    Failed,
-}
-
-/// HDR capability and desktop coordinates for a single Windows display monitor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MonitorHdrInfo {
-    /// Raw `HMONITOR` handle stored as `isize`.
-    pub hmonitor: isize,
-    /// Monitor desktop rectangle `(left, top, width, height)` in virtual desktop pixels.
-    pub rect: (i32, i32, i32, i32),
-    /// True when Windows Advanced Color / HDR10 (`G2084_P2020`) is active on this monitor.
-    pub is_hdr: bool,
-    /// Windows "SDR content brightness" white level in nits (`[80.0, 1000.0]`).
-    pub sdr_white_nits: f32,
-}
-
-impl MonitorHdrInfo {
-    /// Returns true if screen region `(left, top, width, height)` lies wholly inside this monitor.
-    #[inline]
-    pub fn contains_region(&self, left: i32, top: i32, width: i32, height: i32) -> bool {
-        if width <= 0 || height <= 0 {
-            return false;
-        }
-        let (ml, mt, mw, mh) = self.rect;
-        if mw <= 0 || mh <= 0 {
-            return false;
-        }
-        let r_right = i64::from(left) + i64::from(width);
-        let r_bottom = i64::from(top) + i64::from(height);
-        let m_right = i64::from(ml) + i64::from(mw);
-        let m_bottom = i64::from(mt) + i64::from(mh);
-        i64::from(left) >= i64::from(ml)
-            && i64::from(top) >= i64::from(mt)
-            && r_right <= m_right
-            && r_bottom <= m_bottom
-    }
-}
+/// Portable WGC outcome/hdr payloads shared with the platform trait boundary.
+pub use gh_core::platform::{MonitorHdrInfo, WindowCaptureOutcome as WgcWindowCaptureOutcome};
 
 struct WinRtThreadGuard {
     needs_uninit: bool,

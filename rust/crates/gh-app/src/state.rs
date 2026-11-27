@@ -15,6 +15,7 @@ use gh_core::map_bridge::PerMapAffineRegistry;
 use gh_core::multimap::MultimapDb;
 use gh_core::nav_controller::{FloorResolver, NavPin, NavigationController};
 use gh_core::paths::AppPaths;
+use gh_core::platform::CaptureBackend;
 use gh_core::protocol::format_hotkey_display_name;
 use gh_core::route_doc::{
     RouteStopKind, delete_saved_route, list_saved_routes, load_saved_route,
@@ -40,7 +41,9 @@ use gh_net::lan_companion::LanCompanionServer;
 use gh_net::pin_guide::{HoYoLABLabelCatalog, PinGuide, PinGuideFetcher, PinIconCache};
 use gh_net::sync_server::{HOTKEY_ACTIONS, SyncServer};
 use gh_win32::audio::AudioFeedback;
-use gh_win32::capture::{ScreenCapturer, WindowFinder};
+#[cfg(test)]
+use gh_win32::capture::ScreenCapturer;
+use gh_win32::capture::WindowFinder;
 use gh_win32::game_settings::UipiStatus;
 use gh_win32::hotkey::UnifiedHotkeyManager;
 use gh_win32::hotkey_conflicts::HotkeyConflictAdvisor;
@@ -215,7 +218,7 @@ pub struct AppState {
     pub tracker: Mutex<Option<(HybridMinimapTracker, f64)>>,
     pub locator: Option<Arc<MapLocator>>,
     pub state_machine: Mutex<MapScreenStateMachine>,
-    pub capturer: Arc<ScreenCapturer>,
+    pub capturer: Arc<dyn CaptureBackend>,
     pub server: SyncServer,
     pub lan_companion: Arc<LanCompanionServer>,
     pub nav_hud: Arc<NavMiniHud>,

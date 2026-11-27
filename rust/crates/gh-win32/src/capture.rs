@@ -9,6 +9,7 @@ use crate::wgc_hdr::{
     probe_hdr_monitor_for_region,
 };
 use gh_core::frame::{FrameBuf, PixelFormat};
+use gh_core::platform::{CaptureBackend, WindowCaptureOutcome};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -1349,6 +1350,66 @@ impl ScreenCapturer {
 impl Drop for ScreenCapturer {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+impl CaptureBackend for ScreenCapturer {
+    fn capture_region(&self, left: i32, top: i32, width: i32, height: i32) -> Option<FrameBuf> {
+        ScreenCapturer::capture_region(self, left, top, width, height)
+    }
+
+    fn capture_region_bgra(
+        &self,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<FrameBuf> {
+        ScreenCapturer::capture_region_bgra(self, left, top, width, height)
+    }
+
+    fn capture_window_client_outcome(
+        &self,
+        window: isize,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    ) -> WindowCaptureOutcome {
+        ScreenCapturer::capture_window_client_outcome(self, window, left, top, width, height)
+    }
+
+    fn capture_window_client(
+        &self,
+        window: isize,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<FrameBuf> {
+        ScreenCapturer::capture_window_client(self, window, left, top, width, height)
+    }
+
+    fn window_capture_status(&self) -> String {
+        ScreenCapturer::window_capture_status(self)
+    }
+
+    fn release_window_capture(&self) {
+        ScreenCapturer::release_window_capture(self);
+    }
+
+    fn active_hdr_monitor_info(
+        &self,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<MonitorHdrInfo> {
+        ScreenCapturer::active_hdr_monitor_info(self, left, top, width, height)
+    }
+
+    fn close(&self) {
+        ScreenCapturer::close(self);
     }
 }
 
