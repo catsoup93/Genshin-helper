@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const FORCE_CHECK: Duration = Duration::from_millis(100);
-/// Classes used by Genshin under Wine/Proton. `genshinimpact.exe` is the game
-/// itself; `steam_proton` is the generic Proton wrapper class.
-const GAME_CLASS_HINTS: [&str; 3] = ["genshinimpact.exe", "steam_app_", "steam_proton"];
+/// Exact classes used by Genshin under Wine/Proton. `genshinimpact.exe` is the
+/// game itself; `steam_proton` is the Proton wrapper class. Generic Steam
+/// classes such as `steam_app_*` are deliberately not accepted: they match
+/// unrelated games.
+const GAME_CLASSES: [&str; 2] = ["steam_proton", "genshinimpact.exe"];
 static QUERY_WARNING: Once = Once::new();
 static STREAM_SIZE_WARNING: Once = Once::new();
 
@@ -137,6 +139,22 @@ fn run_hyprctl(query: &str) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|err| format!("hyprctl {query} utf8: {err}"))
 }
 
+/// Matches only a Genshin game window. Both the class and the title must match
+/// exactly (case-insensitive, whitespace-trimmed); substring heuristics are
+/// forbidden because browser tabs and terminals can contain "genshin".
+fn is_game_window(title: &str, class: &str, titles: &[&str]) -> bool {
+    let class_ok = GAME_CLASSES
+        .iter()
+        .any(|candidate| class.trim().eq_ignore_ascii_case(candidate));
+    if !class_ok {
+        return false;
+    }
+    let title = title.trim();
+    titles
+        .iter()
+        .any(|candidate| title.eq_ignore_ascii_case(candidate.trim()))
+}
+
 fn parse_geometry(
     clients_json: &str,
     monitors_json: &str,
@@ -163,20 +181,12 @@ fn parse_geometry(
         let title = client
             .get("title")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .unwrap_or_default();
         let class = client
             .get("class")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let wanted = titles.iter().any(|candidate| {
-            let candidate = candidate.to_ascii_lowercase();
-            title.contains(&candidate) || class.contains(&candidate)
-        }) || title.contains("genshin")
-            || class.contains("genshin")
-            || GAME_CLASS_HINTS.iter().any(|hint| class.contains(hint));
-        if !wanted {
+            .unwrap_or_default();
+        if !is_game_window(title, class, titles) {
             continue;
         }
         let Some((x, y)) = pair(client.get("at")) else {
@@ -310,6 +320,45 @@ mod tests {
         );
         assert_eq!(geometry.window_rect, geometry.monitor_rect);
         assert_eq!(geometry.scale, 1.0);
+    }
+
+    #[test]
+    fn ignores_browser_and_terminal_then_matches_game() {
+        let clients = r#"[
+            {
+                "mapped":true,"hidden":false,"at":[5063,2119],"size":[1844,2018],
+                "monitor":2,"class":"firefox",
+                "title":"Running Genshin-helper on Linux - Claude — Mozilla Firefox",
+                "fullscreen":0
+            },
+            {
+                "mapped":true,"hidden":false,"at":[20,20],"size":[800,600],
+                "monitor":2,"class":"kitty","title":"Genshin Impact","fullscreen":0
+            },
+            {
+                "mapped":true,"hidden":false,"at":[0,0],"size":[3840,2160],
+                "monitor":2,"class":"steam_proton","title":"Genshin Impact","fullscreen":2
+            }
+        ]"#;
+        let geometry = parse_geometry(clients, MONITORS, &["Genshin Impact", "原神"])
+            .expect("game window after ignored browser/terminal");
+        assert_eq!(geometry.window_rect.width, 3840);
+        assert_eq!(geometry.window_rect.height, 2160);
+    }
+
+    #[test]
+    fn rejects_generic_steam_classes_and_title_suffixes() {
+        let steam_app = r#"[{
+            "mapped":true,"at":[0,0],"size":[1920,1080],
+            "monitor":2,"class":"steam_app_2358720","title":"Genshin Impact","fullscreen":0
+        }]"#;
+        assert!(parse_geometry(steam_app, MONITORS, &["Genshin Impact"]).is_none());
+
+        let title_suffix = r#"[{
+            "mapped":true,"at":[0,0],"size":[1920,1080],
+            "monitor":2,"class":"steam_proton","title":"Genshin Impact - YouTube","fullscreen":0
+        }]"#;
+        assert!(parse_geometry(title_suffix, MONITORS, &["Genshin Impact"]).is_none());
     }
 
     #[test]
